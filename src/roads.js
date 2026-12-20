@@ -1005,25 +1005,117 @@ export function roadField(edges, nodes, adj, N) {
     const inc = adj[k].filter((e) => ok(edges[e]));
     if (inc.length === 2) { const a = find(inc[0]), b = find(inc[1]); if (a !== b) par[a] = b; }
   });
+  // junction ends. At a node with 3+ streets the straightest pair of arms (the through street) joins one
+  // chain, so its two halves are a plain union and the corner smooth-min never runs between them (that
+  // bulged the far kerb of every T into a round lobe). Every other arm is cut along the through street's
+  // centreline: its strip is run on past the node and clipped to its own side of that line, so neither its
+  // end cap nor an oblique corner pokes out beyond the far kerb. With no through pair (Y forks) an arm is
+  // cut square at the node; an arm next to a gap wider than a half turn keeps its round cap (no notch).
+  const cut = [];   // per edge end: [edge, end, node x, node n, cut normal x, n, extension, clip radius]
+  nodes.forEach(([x, n], k) => {
+    const inc = adj[k].filter((e) => ok(edges[e]));
+    if (inc.length < 3) return;
+    const arms = [];
+    for (const ei of new Set(inc)) {   // a loop edge is listed twice; both its ends are found below
+      const p = edges[ei].p, L = p.length;
+      for (const end of [0, 1]) {
+        const q0 = end ? p[L - 1] : p[0];
+        if (Math.abs(q0[0] - x) > 0.05 || Math.abs(q0[1] - n) > 0.05) continue;
+        // heading out of the node, over the first ~5 m of the polyline
+        let acc = 0, ux = 0, un = 0;
+        for (let s = 1; s < L; s++) {
+          const a = end ? p[L - s] : p[s - 1], b = end ? p[L - 1 - s] : p[s];
+          ux = b[0] - x; un = b[1] - n;
+          acc += Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (acc >= 5) break;
+        }
+        const l = Math.hypot(ux, un); if (l < 1e-6) continue;
+        arms.push({ ei, end, ux: ux / l, un: un / l, hw: edges[ei].w / 2, ang: Math.atan2(un, ux), pair: -1 });
+      }
+    }
+    if (arms.length < 3) return;
+    let best = -1, ba = -1, bb = -1;
+    for (let a = 0; a < arms.length; a++) for (let b = a + 1; b < arms.length; b++) {
+      const A = arms[a], B = arms[b];
+      if (A.ei === B.ei) continue;
+      const dot = A.ux * B.ux + A.un * B.un;
+      if (dot > -0.7) continue;
+      const sc = -dot - 0.3 * Math.abs(A.hw - B.hw) / Math.max(A.hw, B.hw);
+      if (sc > best) { best = sc; ba = a; bb = b; }
+    }
+    let tx0 = 0, tn0 = 0, hwT = 0;
+    if (ba >= 0) {
+      const A = arms[ba], B = arms[bb];
+      arms[ba].pair = arms[bb].pair = 1;
+      const ra = find(A.ei), rb = find(B.ei); if (ra !== rb) par[ra] = rb;
+      tx0 = A.ux - B.ux; tn0 = A.un - B.un; const l = Math.hypot(tx0, tn0); tx0 /= l; tn0 /= l;
+      hwT = Math.max(A.hw, B.hw);
+      // a second straight pair (4-way crossing) also stays round-capped and joins its own chain
+      let b2 = -1, p1 = -1, p2 = -1;
+      for (let a = 0; a < arms.length; a++) for (let b = a + 1; b < arms.length; b++) {
+        const P = arms[a], Q = arms[b];
+        if (P.pair > 0 || Q.pair > 0 || P.ei === Q.ei) continue;
+        const dot = P.ux * Q.ux + P.un * Q.un;
+        if (dot > -0.7) continue;
+        if (-dot > b2) { b2 = -dot; p1 = a; p2 = b; }
+      }
+      if (p1 >= 0) { arms[p1].pair = arms[p2].pair = 1; const r1 = find(arms[p1].ei), r2 = find(arms[p2].ei); if (r1 !== r2) par[r1] = r2; }
+    }
+    const sorted = arms.map((A) => A.ang).sort((p, q) => p - q);
+    const gapOK = (ang) => {
+      const i = sorted.indexOf(ang), m = sorted.length;
+      const prev = i > 0 ? ang - sorted[i - 1] : ang - sorted[m - 1] + 2 * Math.PI;
+      const next = i < m - 1 ? sorted[i + 1] - ang : sorted[0] + 2 * Math.PI - ang;
+      return prev < 3.3 && next < 3.3;
+    };
+    for (const A of arms) {
+      if (A.pair > 0) continue;
+      if (ba >= 0) {
+        let nx = -tn0, nn = tx0; if (nx * A.ux + nn * A.un < 0) { nx = -nx; nn = -nn; }
+        const c = nx * A.ux + nn * A.un;
+        if (c > 0.35) { const ext = A.hw * Math.sqrt(1 - c * c) / c + 0.3; cut.push([A.ei, A.end, x, n, nx, nn, ext, ext + A.hw + hwT + 1]); continue; }
+      }
+      if (gapOK(A.ang)) cut.push([A.ei, A.end, x, n, A.ux, A.un, 0, A.hw + 2]);
+    }
+  });
+  const cuts = new Map();
+  for (const c of cut) { if (!cuts.has(c[0])) cuts.set(c[0], []); cuts.get(c[0]).push(c); }
   const d1 = new Float32Array(N * N).fill(BAND), d2 = new Float32Array(N * N).fill(BAND);
   const c1 = new Int32Array(N * N).fill(-1), sw = new Float32Array(N * N);
   for (let ei = 0; ei < edges.length; ei++) {
     const e = edges[ei];
     if (!ok(e)) continue;
     const hw = e.w / 2, ch = find(ei), swe = SIDEW(e), R = hw + BAND, R2 = R * R;
-    for (let s = 0; s < e.p.length - 1; s++) {
-      const [ax, an] = e.p[s], [bx, bn] = e.p[s + 1];
-      const dx = bx - ax, dn = bn - an, L2 = dx * dx + dn * dn || 1e-9;
+    const ec = cuts.get(ei) || null, last = e.p.length - 2;
+    let c0 = null, c1e = null;
+    if (ec) for (const c of ec) { if (c[1] === 0) c0 = c; else c1e = c; }
+    const acc = [0]; for (let s = 0; s <= last; s++) acc.push(acc[s] + Math.hypot(e.p[s + 1][0] - e.p[s][0], e.p[s + 1][1] - e.p[s][1]));
+    for (let s = 0; s <= last; s++) {
+      // a cut only clips the segments near its own end (a loop edge has both ends at one node)
+      const sc0 = c0 && acc[s] < c0[7] ? c0 : null, sc1 = c1e && acc[last + 1] - acc[s + 1] < c1e[7] ? c1e : null;
+      let [ax, an] = e.p[s], [bx, bn] = e.p[s + 1];
+      // a cut end runs on past its node (flat, square end) and is then clipped by the half-plane below
+      const lo = s === 0 ? c0 : null, hi = s === last ? c1e : null;
+      { const sl = Math.hypot(bx - ax, bn - an) || 1e-9, ux = (bx - ax) / sl, un = (bn - an) / sl;
+        if (lo) { ax -= ux * lo[6]; an -= un * lo[6]; }
+        if (hi) { bx += ux * hi[6]; bn += un * hi[6]; } }
+      const dx = bx - ax, dn = bn - an, L2 = dx * dx + dn * dn || 1e-9, L = Math.sqrt(L2);
       const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - R + HALF) / tx)), i1 = Math.min(N - 1, Math.ceil((Math.max(ax, bx) + R + HALF) / tx));
       const j0 = Math.max(0, Math.floor((Math.min(an, bn) - R + HALF) / tx)), j1 = Math.min(N - 1, Math.ceil((Math.max(an, bn) + R + HALF) / tx));
       for (let j = j0; j <= j1; j++) {
         const n = -HALF + (j + 0.5) * tx;
         for (let i = i0; i <= i1; i++) {
           const x = -HALF + (i + 0.5) * tx;
-          let t = ((x - ax) * dx + (n - an) * dn) / L2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const tr = ((x - ax) * dx + (n - an) * dn) / L2, t = tr < 0 ? 0 : tr > 1 ? 1 : tr;
           const qx = x - ax - dx * t, qn = n - an - dn * t, q2 = qx * qx + qn * qn;
           if (q2 >= R2) continue;
-          const d = Math.sqrt(q2) - hw;
+          let d;
+          if ((tr < 0 && lo) || (tr > 1 && hi)) {
+            const ov = (tr < 0 ? -tr : tr - 1) * L, pp = Math.abs((x - ax) * dn - (n - an) * dx) / L - hw;
+            d = pp > 0 ? Math.sqrt(ov * ov + pp * pp) : ov;
+          } else d = Math.sqrt(q2) - hw;
+          if (sc0) { const ox = x - sc0[2], on = n - sc0[3]; if (ox * ox + on * on < sc0[7] * sc0[7]) { const hp = -(ox * sc0[4] + on * sc0[5]); if (hp > d) d = hp; } }
+          if (sc1) { const ox = x - sc1[2], on = n - sc1[3]; if (ox * ox + on * on < sc1[7] * sc1[7]) { const hp = -(ox * sc1[4] + on * sc1[5]); if (hp > d) d = hp; } }
           const k = j * N + i;
           if (d < d1[k]) { if (c1[k] !== ch) d2[k] = d1[k]; d1[k] = d; c1[k] = ch; sw[k] = swe; }
           else if (c1[k] !== ch && d < d2[k]) d2[k] = d;
@@ -1035,19 +1127,22 @@ export function roadField(edges, nodes, adj, N) {
   // carriageways that merely run side by side (divided roads, parallel service lanes)
   // the corner radius follows the narrower street: a 4 m alley gets a tight kerb return, an avenue a wide one
   // (a fixed radius bulged small junctions into round blobs)
-  const jz = new Float32Array(N * N), jk = new Float32Array(N * N);
+  // jm: the junction box (overlap of the arms around the node) for the darker junction asphalt; with the through
+  // street now one chain the second-nearest distance no longer covers its far half
+  const jz = new Float32Array(N * N), jk = new Float32Array(N * N), jm = new Uint8Array(N * N);
   nodes.forEach(([x, n], k) => {
     const inc = adj[k].filter((e) => ok(edges[e]));
     if (inc.length < 3 || new Set(inc.map((e) => find(e))).size < 2) return;
     let r = 0, hmin = 1e9; for (const e of inc) { r = Math.max(r, edges[e].w / 2); hmin = Math.min(hmin, edges[e].w / 2); }
     const Kn = Math.max(1.0, Math.min(6, Math.max(hmin * 0.8, r * 0.5)));
-    r += 2 + Kn; const fade = 2 + Kn * 0.5, R2 = r + fade;
+    const rb = r + 0.4; r += 2 + Kn; const fade = 2 + Kn * 0.5, R2 = r + fade;
     const i0 = Math.max(0, Math.floor((x - R2 + HALF) / tx)), i1 = Math.min(N - 1, Math.ceil((x + R2 + HALF) / tx));
     const j0 = Math.max(0, Math.floor((n - R2 + HALF) / tx)), j1 = Math.min(N - 1, Math.ceil((n + R2 + HALF) / tx));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const ux = -HALF + (i + 0.5) * tx - x, un = -HALF + (j + 0.5) * tx - n, dd = Math.sqrt(ux * ux + un * un);
       const w = 1 - Math.min(1, Math.max(0, (dd - r) / fade));
       const q = j * N + i; if (w > jz[q]) { jz[q] = w; jk[q] = Kn; }
+      if (dd < rb) jm[q] = 1;
     }
   });
   const out = new Uint8Array(N * N * 4);
@@ -1059,7 +1154,7 @@ export function roadField(edges, nodes, adj, N) {
     out[k * 4] = Math.max(0, Math.min(255, Math.round(128 + d * 16)));
     out[k * 4 + 1] = Math.max(0, Math.min(255, Math.round(128 + b * 16)));   // distance to the next street (islands, medians)
     out[k * 4 + 2] = Math.max(0, Math.min(255, Math.round(sw[k] * 20)));
-    out[k * 4 + 3] = b < 0.4 && jz[k] > 0.5 ? 255 : 0;
+    out[k * 4 + 3] = (b < 0.4 || (jm[k] && d < 0.4)) && jz[k] > 0.5 ? 255 : 0;
   }
   return out;
 }
