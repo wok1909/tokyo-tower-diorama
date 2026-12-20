@@ -17,7 +17,7 @@ import { buildImpostors } from './impostor.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
-const SIGN_ZONE = [400, 900, -250, 150];   // signs v2 pilot: 大門通り - 浜松町 (x0, x1, n0, n1); null = whole map
+const SIGN_ZONE = null;   // signs v2 pilot: 大門通り - 浜松町 (x0, x1, n0, n1); null = whole map
 const FLOOR_ZONE = null;   // stage 4 everywhere (set [x0, x1, n0, n1] to limit it to a pilot area)
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
@@ -563,8 +563,7 @@ uniform vec3 uZen, uHor, uSunW;
         wlo = op.xy; whi = op.zw;
       }
       // ---- colour split within one building (survey: almost no Tokyo building is a single colour).
-      // Pilot zone only for now: 大門通り–浜松町.
-      if (type > 0.5 && type < 3.5 && vWPos.x > 400.0 && vWPos.x < 900.0 && vWPos.z > -150.0 && vWPos.z < 250.0) {
+      if (type > 0.5 && type < 3.5) {
         vec3 wall0 = max(diffuseColor.rgb, vec3(0.05));
         float sA = hh(vec3(seed, 21.0, 3.0)), sB = hh(vec3(seed, 22.0, 5.0)), sC = hh(vec3(seed, 23.0, 7.0));
         float lum = dot(wall0, vec3(0.3, 0.59, 0.11));
@@ -572,8 +571,18 @@ uniform vec3 uZen, uHor, uSunW;
         float dl = dot(acc, vec3(0.3, 0.59, 0.11)) - lum;
         if (abs(dl) < 0.09) acc *= lum > 0.45 ? 0.74 : 1.35;                 // keep it readable against the wall
         bool gridF = vFace.y > 0.5;
+        float gcS = floor(vFace2.w + 0.5), gtS = mod(floor(gcS / 1000.0), 10.0), sD = hh(vec3(seed, 24.0, 9.0));
+        // side and back walls (no street in front): plain painted render instead of the street finish, a rain pipe near one end
+        bool backW = gridF && gtS < 0.5 && mod(gcS, 100.0) > 0.5 && sD < 0.65;
+        if (backW) {
+          vec3 plain = mix(vec3(0.70, 0.69, 0.66), vec3(0.80, 0.78, 0.73), fract(sD * 7.3)) * mix(0.8, 1.05, lum);
+          base = mix(base, base * (plain / wall0), 0.75);
+          float sM = dot(vWPos.xz, t) - vFace.x, pa = fwidth(sM) * 1.2;
+          float pipe = (1.0 - smoothstep(0.045, 0.045 + pa, abs(sM - 0.55))) * step(1.6, vFace.y) * (1.0 - clamp(pa * 6.0 - 0.4, 0.0, 1.0));
+          base = mix(base, vec3(0.52, 0.53, 0.53) * (0.75 + 0.25 * step(0.5, fract(vWPos.y / 1.8 + 0.03)) ), pipe * step(v, H - 0.8));
+        }
         float bmS = gridF ? mod(floor((vFace2.w + 0.5) / 100.0), 10.0) : 0.0;
-        if (!balc && bmS < 0.5 && sA < 0.55) {
+        if (!balc && !backW && bmS < 0.5 && sA < 0.55) {
           // spandrel bands (horizontal) or pier strips (vertical) in the second colour
           bool hz = sA < 0.3;
           float inX = bandAA(f.x, wlo.x, whi.x, aa.x), inY = bandAA(f.y, wlo.y, whi.y, aa.y);
@@ -581,7 +590,7 @@ uniform vec3 uZen, uHor, uSunW;
           float rowsM = gridF ? step(0.0, cell.y) * step(cell.y, vFace.w) * step(0.0, cell.x) * step(cell.x, vFace.z) : step(2.6, v) * step(v, H - 1.2);
           base = mix(base, base * (acc / wall0), mix(m, avg, far) * rowsM);
         }
-        if (sC < 0.6) {
+        if (sC < 0.6 && !backW) {
           // ground floor in another finish: dark granite, a darker shade of the wall, brown tile or pale stone
           float gfM = gridF ? 1.0 - smoothstep(vFace2.x - 0.03, vFace2.x + 0.03, vWPos.y) : 1.0 - smoothstep(3.25, 3.31, v);
           vec3 pod = sC < 0.2 ? vec3(0.27, 0.27, 0.28) : sC < 0.4 ? wall0 * 0.62 : sC < 0.5 ? vec3(0.36, 0.27, 0.23) : vec3(0.74, 0.72, 0.68);

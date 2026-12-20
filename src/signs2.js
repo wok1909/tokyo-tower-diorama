@@ -93,7 +93,7 @@ export function planBuilding(ctx, bi, L, front) {
   // ground tenants -> bays of the nearest street face
   for (const P of faces) { P.shops = []; P._used = new Uint8Array(P.lay.cols); if (P === front && P.ent >= 0 && P.ent < P.lay.cols) P._used[P.ent] = 1; }
   for (const t of plan.ground) {
-    let P = front, s = (front.s0 + front.s1) / 2;
+    let P = faces.includes(front) ? front : faces.reduce((u, w) => (w.s1 - w.s0 > u.s1 - u.s0 ? w : u), faces[0]), s = (P.s0 + P.s1) / 2;
     if (t.x !== undefined) { let bd = 1e9; for (const Q of faces) { const sq = Math.max(Q.s0, Math.min(Q.s1, -Q.nz * t.x + Q.nx * -t.n)), d = Math.abs(Q.nx * t.x + Q.nz * -t.n - Q.off) + Math.abs(sq - (-Q.nz * t.x + Q.nx * -t.n)); if (d < bd) { bd = d; P = Q; s = sq; } } }
     else s = P.s0 + (P.s1 - P.s0) * (0.25 + 0.5 * r(11 + plan.ground.indexOf(t)));
     const Lq = P.lay, a = Lq.s0 + Lq.corner, cw = (Lq.W - 2 * Lq.corner) / Lq.cols;
@@ -167,7 +167,7 @@ function tiled(mat) {
 export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
   const grp = new THREE.Group(), night = [];
   const k = small ? 0.5 : 1;
-  const FA = atlas(320 * k, 80 * k, 4096 * k, 2048 * k), SA = atlas(96 * k, 288 * k, 4096 * k, 2048 * k), CA = atlas(64, 64, 1024, 1024);
+  const FA = atlas(256 * k, 64 * k, 2048 * k, 2048 * k), SA = atlas(80 * k, 240 * k, 2048 * k, 2048 * k), CA = atlas(64, 64, 1024, 1024);
   const M = new THREE.Matrix4(), q = new THREE.Quaternion(), V = new THREE.Vector3(), S = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
   const L = { board: [], boardC: [], fas: [], sode: [], frame: [], film: [], filmC: [], stand: [], noren: [], norenC: [], lamp: [] };   // fas / sode / stand: per page
   const at = (P, s, y, out) => V.set(-P.nz * s + P.nx * (P.off + out), y, P.nx * s + P.nz * (P.off + out));
