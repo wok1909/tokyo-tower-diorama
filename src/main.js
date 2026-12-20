@@ -113,7 +113,7 @@ function pickNDC(ndc, cam) {
   return h.length ? h[0].point.clone() : null;
 }
 
-const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: coarse || QS.has('shot') ? 0 : 4, depthTexture: new THREE.DepthTexture(1, 1) });
+const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: QS.has('msaa') ? 4 : coarse || QS.has('shot') ? 0 : 4, depthTexture: new THREE.DepthTexture(1, 1) });
 const composer = new EffectComposer(renderer, rt);
 const renderPass = new RenderPass(scene, camera);
 composer.addPass(renderPass);
@@ -185,13 +185,16 @@ scene.add(hemi);
 
 // ---------------------------------------------------------------- background gradient and diorama drop shadow
 const bgCanvas = W.makeCanvas(4, 256);
-const bgTex = new THREE.CanvasTexture(bgCanvas); bgTex.colorSpace = THREE.SRGBColorSpace;
+// kept as a data texture with alpha 0: the alpha that survives the post chain tells the pan cache which pixels are background
+const bgTex = new THREE.DataTexture(new Uint8Array(256 * 4), 1, 256, THREE.RGBAFormat); bgTex.colorSpace = THREE.SRGBColorSpace; bgTex.magFilter = bgTex.minFilter = THREE.LinearFilter;
 scene.background = bgTex;
 function setBackground(c, night, dusk) {
   const g = bgCanvas.getContext('2d'), top = c.clone().multiplyScalar(0.86 - 0.1 * night), bot = c.clone().lerp(new THREE.Color('#f3ece3'), 0.45 * (1 - night)).lerp(new THREE.Color('#e8b79a'), 0.25 * dusk);
   const gr = g.createLinearGradient(0, 0, 0, 256);
   gr.addColorStop(0, '#' + top.getHexString()); gr.addColorStop(0.65, '#' + c.getHexString()); gr.addColorStop(1, '#' + bot.getHexString());
   g.fillStyle = gr; g.fillRect(0, 0, 4, 256);
+  const px = g.getImageData(0, 0, 1, 256).data, out = bgTex.image.data;
+  for (let j = 0; j < 256; j++) { const k = (255 - j) * 4; out[j * 4] = px[k]; out[j * 4 + 1] = px[k + 1]; out[j * 4 + 2] = px[k + 2]; out[j * 4 + 3] = 0; }
   bgTex.needsUpdate = true;
 }
 // sky dome for the first-person views (walk / 9h): gradient, sun disc + glow, drifting clouds, stars
@@ -252,8 +255,8 @@ function buildDropShadow() {
 const SUN_DIR = new THREE.Vector3(0.3, 0.8, 0.5).normalize();
 const _ndc = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _lp = new THREE.Vector3();
 const _lightView = new THREE.Matrix4(), _lastFit = { key: '' }, _held = { inv: null };
-function fitShadow(force) {
-  const camera = curCam();
+function fitShadow(force, camOverride, padK = 0.22) {
+  let camera = camOverride || curCam();
   camera.updateMatrixWorld();
   const key = camera.matrixWorld.elements.map((v) => v.toFixed(2)).join() + (camera.zoom || 1).toFixed(3) + (eye ? 'e' : '') + SUN_DIR.x.toFixed(4) + SUN_DIR.y.toFixed(4);
   if (!force && key === _lastFit.key) return;
@@ -293,7 +296,7 @@ function fitShadow(force) {
   const inv = _lightView.clone().invert();
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const p of pts) { _lp.copy(p).applyMatrix4(inv); x0 = Math.min(x0, _lp.x); x1 = Math.max(x1, _lp.x); y0 = Math.min(y0, _lp.y); y1 = Math.max(y1, _lp.y); }
-  const pad = 12 + (force ? 0 : 0.22 * Math.max(x1 - x0, y1 - y0));
+  const pad = 12 + (force ? 0 : padK * Math.max(x1 - x0, y1 - y0));
   let w = Math.min(2600, Math.max(140, x1 - x0 + pad * 2)), h = Math.min(2600, Math.max(140, y1 - y0 + pad * 2));
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   // snap to shadow-map texels to avoid shimmering while panning
@@ -307,6 +310,7 @@ function fitShadow(force) {
   _held.inv = inv; _held.l = sc.left; _held.r = sc.right; _held.b = sc.bottom; _held.t = sc.top; _held.eye = !!eye;
   sun.shadow.needsUpdate = true;
   }
+  camera = curCam();   // the haze range below always follows the real view, also when the shadow is fitted to the wider pan cache
   if (world) for (const m of world.traffic.meshes) { m.body.castShadow = m.det.castShadow = !!eye || camera.zoom > 4; }
   if (world) world.bDet.visible = !!eye || camera.zoom > 1.9;
   if (eye) {
@@ -1866,7 +1870,7 @@ async function boot() {
   progress('나무 심는 중');
   await tick();
   streetSeason();
-  window.__data = data; window.__fp = fplanes;
+  window.__data = data; window.__fp = fplanes; window.__panFrame = () => { pc.valid = false; pc.lp.copy(camera.position); panFrame(); }; window.__panBlit = () => { camera.updateMatrixWorld(); panFrame(); return [pc.blits, pc.draws]; };
   const trees = buildTrees(O.buildTreeList(data, mask));
   scene.add(trees.grp);
   let site = S.buildSite(data, mask, state.season); scene.add(site);
@@ -1935,8 +1939,73 @@ function hudFrame(cpu, dt) {
   _hud.n = 0; _hud.cpu = 0; _hud.dt = 0;
 }
 const _lastCam = new THREE.Matrix4(), _lastProj = new THREE.Matrix4();
-function invalidate() { redraw = Math.max(redraw, 3); sun.shadow.needsUpdate = true; }
-for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup', 'input', 'change', 'click', 'touchmove', 'visibilitychange']) addEventListener(ev, invalidate, { passive: true });
+// ---- pan cache (after Namsan): while the map is dragged, the scene is drawn once for an area 1.5x the screen,
+// and the following frames only slide that picture -- no scene pass, no shadow pass -- until the drag leaves the
+// margin or stops. Only translation qualifies (the camera is orthographic, so a pan is an exact shift);
+// rotation, zoom, moving traffic and the time-lapse draw normally. At rest the frame is redrawn at full sharpness.
+const PAN_REST = Number(QS.get('panrest') ?? 90);
+const PAN_S = 1.5, PAN_M = (PAN_S - 1) / (2 * PAN_S);
+const panOn = !QS.has('nopan') && (!QS.has('shot') || QS.has('pan'));
+const pc = { valid: false, dirty: false, t: 0, cam: new THREE.OrthographicCamera(), q: new THREE.Quaternion(), zoom: 0, lq: new THREE.Quaternion(), lz: 0, lp: new THREE.Vector3(), tex: null, blits: 0, draws: 0 };
+window.__pan = pc; window.__camera = camera;
+// The cached picture is the scene pass only (colour + depth, before haze, bloom, tone mapping and grading). A slid
+// frame feeds a crop of it into the normal post chain in place of the scene pass, so everything that is fixed to
+// the screen -- depth haze, vignette, the background gradient -- is computed fresh and stays exact.
+let panRT = null;
+const cropPass = new ShaderPass({
+  uniforms: { tC: { value: null }, tD: { value: null }, tBg: { value: bgTex }, off: { value: new THREE.Vector2() }, inv: { value: 1 / PAN_S }, dOff: { value: 0 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `uniform sampler2D tC, tD, tBg; uniform vec2 off; uniform float inv, dOff; varying vec2 vUv;
+    void main(){
+      vec2 uc = 0.5 + (vUv - 0.5) * inv + off;
+      vec4 c = texture2D(tC, uc);
+      // the background (alpha 0 in the cache) is put back where it belongs on screen
+      c.rgb += (1.0 - clamp(c.a, 0.0, 1.0)) * (texture2D(tBg, vec2(0.5, vUv.y)).rgb - texture2D(tBg, vec2(0.5, uc.y)).rgb);
+      gl_FragColor = vec4(c.rgb, 1.0);
+      // a pan along the ground also moves the camera along its view axis: the cached depths shift by a constant
+      float d = texture2D(tD, uc).x; gl_FragDepth = d >= 0.99999 ? 1.0 : clamp(d + dOff, 0.0, 0.99998);
+    }`,
+});
+cropPass.material.depthFunc = THREE.AlwaysDepth; cropPass.material.depthTest = true; cropPass.material.depthWrite = true;
+cropPass.enabled = false; composer.insertPass(cropPass, 0);
+const _pr = new THREE.Vector3(), _pu = new THREE.Vector3(), _pd = new THREE.Vector3();
+function panFrame() {
+  const cam = camera, e = cam.matrixWorld.elements;
+  _pr.set(e[0], e[1], e[2]); _pu.set(e[4], e[5], e[6]);
+  const Wc = ((cam.right - cam.left) / cam.zoom) * PAN_S, Hc = ((cam.top - cam.bottom) / cam.zoom) * PAN_S;
+  let ox = 0, oy = 0, ok = pc.valid && pc.zoom === cam.zoom && pc.q.angleTo(cam.quaternion) < 1e-5;
+  if (ok) { _pd.copy(cam.position).sub(pc.cam.position); ox = _pd.dot(_pr) / Wc; oy = _pd.dot(_pu) / Hc; ok = Math.abs(ox) <= PAN_M && Math.abs(oy) <= PAN_M; }
+  if (!ok) {
+    // redraw the cache, centred a little ahead in the direction of travel
+    _pd.copy(cam.position).sub(pc.lp); let vx = _pd.dot(_pr) / Wc, vy = _pd.dot(_pu) / Hc; const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
+    const lead = PAN_M * 0.7, rc = pc.cam;
+    rc.copy(cam); rc.left = cam.left * PAN_S; rc.right = cam.right * PAN_S; rc.top = cam.top * PAN_S; rc.bottom = cam.bottom * PAN_S;
+    rc.position.addScaledVector(_pr, vx * lead * Wc).addScaledVector(_pu, vy * lead * Hc);
+    rc.updateProjectionMatrix(); rc.updateMatrixWorld();
+    fitShadow(false, rc, 0.6);
+    const w = composer.readBuffer.width, h = composer.readBuffer.height;
+    if (!panRT || panRT.width !== w || panRT.height !== h) {
+      if (panRT) panRT.dispose();
+      panRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(w, h) });
+    }
+    renderer.setRenderTarget(panRT); renderer.clear(); renderer.render(scene, rc); renderer.setRenderTarget(null);
+    pc.valid = true; pc.zoom = cam.zoom; pc.q.copy(cam.quaternion); pc.draws++;
+    ox = -vx * lead; oy = -vy * lead;
+  } else pc.blits++;
+  const u = cropPass.uniforms; u.tC.value = panRT.texture; u.tD.value = panRT.depthTexture; u.off.value.set(ox, oy);
+  _pd.copy(pc.cam.position).sub(cam.position); u.dOff.value = -(_pd.x * e[8] + _pd.y * e[9] + _pd.z * e[10]) / (cam.far - cam.near);   // forward = -Z column
+  renderPass.enabled = false; cropPass.enabled = true;
+  composer.render();
+  renderPass.enabled = true; cropPass.enabled = false;
+  pc.dirty = true; pc.t = performance.now();
+}
+function invalidate() { redraw = Math.max(redraw, 3); sun.shadow.needsUpdate = true; pc.valid = false; pc.r1 = (pc.r1 || 0) + 1; }
+// pointer movement only asks for frames: the camera code decides whether the shadow map or the pan cache is stale
+// (it used to force a shadow pass on every pointer event, which undid the shadow hold while dragging)
+let soft = 0;
+function poke() { soft = 3; }
+for (const ev of ['keydown', 'keyup', 'input', 'change', 'click', 'visibilitychange']) addEventListener(ev, invalidate, { passive: true });
+for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'touchmove']) addEventListener(ev, poke, { passive: true });
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   U.uTime.value = now / 1000;
@@ -1962,10 +2031,15 @@ function loop(now) {
   { const sig = world.facades.kinds.box.count + 7 * world.trees.det.active().size + 13 * world.winMods.mesh.count; if (sig !== _swapSig) { _swapSig = sig; sun.shadow.needsUpdate = true; } }
   if (state.playing || (state.traffic && world.traffic.meshes[0].body.castShadow)) sun.shadow.needsUpdate = true;
   if (_drs.rest && performance.now() > _drs.rest && drs < 1) { _drs.rest = 0; redraw = Math.max(redraw, 1); }
+  // pan cache: a frame qualifies when the map camera only translated since the last frame
+  const pan = panOn && moved && !eye && !walk && !state.playing && !state.traffic && cam === camera && pc.lz === cam.zoom && pc.lq.angleTo(cam.quaternion) < 1e-5 && _lastProj.equals(cam.projectionMatrix);
+  if (pc.dirty && !moved && performance.now() - pc.t > PAN_REST) { pc.dirty = false; pc.valid = false; pc.r2 = (pc.r2 || 0) + 1; redraw = Math.max(redraw, 1); }
   const idle = eye && !moved && (_idleN = (_idleN + 1) % 8) !== 0;
-  if ((moved || redraw > 0 || state.playing || state.traffic || eye || walk || bl !== lastBlink) && !(idle && !redraw && !state.playing && !state.traffic)) {
+  // a pointer event alone does not redraw while a dragged (cached) picture is on screen: it is already right
+  const softNow = soft > 0 && !(pc.dirty && !moved);
+  if ((moved || redraw > 0 || softNow || state.playing || state.traffic || eye || walk || bl !== lastBlink) && !(idle && !redraw && !softNow && !state.playing && !state.traffic)) {
     // adaptive resolution
-    if (!QS.has('shot') && !QS.has('nodrs')) {
+    if (!QS.has('shot') && !QS.has('nodrs') && !pan) {
       const now2 = performance.now(), gap = now2 - _drs.last; _drs.last = now2;
       const moving = moved || walk || state.playing || state.traffic; _drs.fr++; if (moving) _drs.mv++;
       if (moving && gap < (QS.has('drstest') ? 9000 : 400)) {
@@ -1978,10 +2052,12 @@ function loop(now) {
     }
     if (HUD) { renderer.info.autoReset = false; renderer.info.reset(); }
     const tR = performance.now();
-    composer.render();
+    if (pan) panFrame(); else { composer.render(); pc.valid = false; pc.r3 = (pc.r3 || 0) + 1; }
     if (HUD) hudFrame(performance.now() - tR, dt);
     _lastCam.copy(cam.matrixWorld); _lastProj.copy(cam.projectionMatrix); lastBlink = bl;
+    pc.lq.copy(cam.quaternion); pc.lz = cam.zoom || 0; pc.lp.copy(cam.position);
     if (redraw > 0) redraw--;
+    if (soft > 0) soft--;
   }
   requestAnimationFrame(loop);
 }
