@@ -6,6 +6,7 @@ import * as W from './world.js';
 // mamachari bicycles parked against the wall, potted plants by house doors, A-frame menu boards, roll-down
 // shutters and coloured sunshade awnings on shopfronts, red lanterns at izakaya, AC units by houses.
 // All instanced; placement is deterministic per building edge.
+const BACK_WALL_UNITS = false;   // outdoor units on back walls: placed, but they end up hidden between buildings -- off until placement uses the real wall faces
 const h1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const tex = (w, h, draw) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; draw(cv.getContext('2d'), w, h); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
 const PACK = ['#e53b2f', '#f2a81d', '#2d7bd8', '#3aa655', '#f4f1e8', '#ffd84a', '#7b4bc7', '#ec6aa0', '#1e2a44', '#ff7a2a', '#9fd4e8', '#c8102e', '#5a3a22'];
@@ -70,12 +71,17 @@ function aFrameGeo() {
 
 export function buildProps(data, skip, cuts, noShop = () => false) {
   const grp = new THREE.Group(), night = [];
-  const lists = { vend: [], vendF: [], bin: [], bike: [], pot: [], bush: [], board: [], shut: [], shutBox: [], awn: [], lan: [], ac: [] };
+  const lists = { vend: [], vendF: [], bin: [], bike: [], pot: [], bush: [], board: [], shut: [], shutBox: [], awn: [], lan: [], ac: [], duct: [] };
   const colors = { vend: [], bike: [], pot: [], awn: [], bush: [] };
   const cutAt = cuts.map((c) => [c[0], c[1], c[4] + 2]);
   const nearCut = (x, n) => cutAt.some(([cx, cn, r]) => Math.hypot(x - cx, n - cn) < r);
   const M = new THREE.Matrix4(), q = new THREE.Quaternion(), V = new THREE.Vector3(), S = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
-  let seq = 0;
+  let seq = 0; const dbg = [];
+  // footprints on a 20 m grid: is a spot behind a wall free, or inside the neighbour?
+  const FG = new Map(), polys = [];
+  data.plateau.forEach((e, bi) => { const f = e[6]; if (!f || f.length < 6) return; const p = []; let x0 = 1e9, x1 = -1e9, n0 = 1e9, n1 = -1e9; for (let j = 0; j < f.length; j += 2) { const x = f[j] / 10, n = f[j + 1] / 10; p.push(x, n); x0 = Math.min(x0, x); x1 = Math.max(x1, x); n0 = Math.min(n0, n); n1 = Math.max(n1, n); } polys[bi] = p; for (let gx = Math.floor(x0 / 20); gx <= Math.floor(x1 / 20); gx++) for (let gn = Math.floor(n0 / 20); gn <= Math.floor(n1 / 20); gn++) { const k = gx * 4096 + gn; (FG.get(k) || FG.set(k, []).get(k)).push(bi); } });
+  const inPoly = (p, x, n) => { let c = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if ((p[i + 1] > n) !== (p[j + 1] > n) && x < ((p[j] - p[i]) * (n - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) c = !c; return c; };
+  const occupied = (x, n, self) => (FG.get(Math.floor(x / 20) * 4096 + Math.floor(n / 20)) || []).some((bi) => bi !== self && inPoly(polys[bi], x, n));
   data.plateau.forEach((e, bi) => {
     if (skip(bi, e[4])) return;
     const f = e[6]; if (!f || f.length < 6) return;
@@ -92,7 +98,22 @@ export function buildProps(data, skip, cuts, noShop = () => false) {
       // street-facing: a road within ~7 m in front of the wall
       let street = false;
       for (const d of [2.5, 4.5, 7]) if (data.onRoad(mx + ox * d, mn + on * d, 0.5, 12)) { street = true; break; }
-      if (!street) continue;
+      if (!street) {
+        // side and back walls with open space behind them: outdoor AC units up the wall, a pipe cover beside them, more units on the ground
+        const rb = (o) => h1((bi * 31 + j) * 2.3 + o);
+        if (BACK_WALL_UNITS && kind !== 0 && H >= 6 && H < 36 && L > 3.5 && rb(1) < 0.45) {
+          const s = 1 + rb(2) * (L - 2), free = (out) => { const x = a[0] + tx * s + ox * out, n = a[1] + tn * s + on * out; return !occupied(x, n, -1) && !data.onRoad(x, n, -0.7, 12) && !nearCut(x, n); };
+          if (free(0.5) && free(1.5) && free(3) && free(5)) {
+            const put = (list, ss, out, y, sc) => { const x = a[0] + tx * ss + ox * out, n = a[1] + tn * ss + on * out; q.setFromAxisAngle(Y, Math.atan2(ox, -on)); M.compose(V.set(x, W.height(x, n) + y, -n), q, sc ? S.set(...sc) : S.set(1, 1, 1)); list.push(M.clone()); };
+            const top = H - 2.2; let nU = 0;
+            for (let y = 3.5; y < top && nU < 7; y += 3.3) if (rb(5 + nU * 1.7) < 0.8) { put(lists.ac, s, 0.2, y); nU++; }
+            if (nU) dbg.push([Math.round(a[0] + tx * s), Math.round(a[1] + tn * s), Math.round(Math.atan2(ox, on) * 57.3)]);
+            if (nU) put(lists.duct, s + 0.62, 0.06, 0.2, [1, Math.min(top, 3.5 + nU * 3.3) , 1]);
+            const nG = Math.floor(rb(3) * 3); for (let g = 0; g < nG && s - 1 - g * 0.95 > 0.5; g++) put(lists.ac, s - 1 - g * 0.95, 0.22, 0.32);
+          }
+        }
+        continue;
+      }
       const id = bi * 31 + j, r = (o) => h1(id * 1.7 + o);
       const shopish = (kind === 1 || kind === 2 || kind === 4) && H < 40 && r(1) < (kind === 1 ? 0.62 : 0.42) && !noShop(bi);
       const house = kind === 0;
@@ -180,6 +201,7 @@ export function buildProps(data, skip, cuts, noShop = () => false) {
   const lanM = std({ color: '#d4291f', emissive: '#ff5a2a', emissiveIntensity: 0.1, roughness: 0.7 });
   mk(new THREE.SphereGeometry(0.2, 10, 8).scale(1, 1.5, 1), lanM, lists.lan);
   const aT = acTex();
+  mk(new THREE.BoxGeometry(0.11, 1, 0.09).translate(0, 0.5, 0), std({ color: '#d9d8d2', roughness: 0.8 }), lists.duct);
   mk(new THREE.BoxGeometry(0.8, 0.62, 0.3), [std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ map: aT }), std({ color: '#e6e6e1' })], lists.ac);
   night.push([vendF, 1.3, 0.25], [lanM, 1.6, 0.1]);
   grp.userData = { night, counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])) };

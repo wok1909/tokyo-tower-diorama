@@ -525,16 +525,24 @@ uniform vec3 uZen, uHor, uSunW;
           tone = hh(vec3(floor(u / 1.82), floor(cy), seed)) - 0.5;
         } else if (type > 3.5) {
           j = 0.0;
-        } else if (mt < 0.42) {
+        } else if (mt < 0.38) {
           // tiled facade (Tokyo's 二丁掛 tiles): running bond, grout lines
           vec2 tc = vec2(u / 0.235, v / 0.07); tc.x += 0.5 * mod(floor(tc.y), 2.0);
           vec2 ft = fwidth(tc);
           j = max(gridLine(tc.x, 0.05, ft.x), gridLine(tc.y, 0.12, ft.y)) * (1.0 - clamp(max(ft.x, ft.y) * 3.0 - 0.6, 0.0, 1.0));
           tone = (hh(vec3(floor(tc), seed)) - 0.5) * (1.0 - clamp(max(ft.x, ft.y) * 3.0 - 0.6, 0.0, 1.0));
-        } else if (mt < 0.74) {
+        } else if (mt < 0.56) {
           // precast / ALC panels: seams on bay and floor lines
           j = max(gridLine(cell.x, 0.014, aa.x), gridLine(cell.y - 0.06, 0.016, aa.y)) * (1.0 - far);
           tone = (hh(vec3(id, seed + 3.0)) - 0.5) * 0.6;
+        } else if (mt < 0.70) {
+          // metal panels: standing seams, a joint on each floor line, panels catching the light a little differently
+          float px = u / 0.6; j = max(gridLine(px, 0.02, fwidth(px) * 1.2), gridLine(cell.y - 0.04, 0.012, aa.y) * (1.0 - far));
+          tone = (hh(vec3(floor(px), id.y, seed)) - 0.5) * 0.7;
+        } else if (mt < 0.84) {
+          // sprayed finish (吹付): a fine grain, no joints but a movement joint per floor
+          j = gridLine(cell.y - 0.05, 0.01, aa.y) * (1.0 - far) * 0.6;
+          tone = (vn(wq * 9.0 + seed * 3.0) - 0.5) * 1.6 + (vn(wq * 31.0) - 0.5) * 0.8;
         } else {
           // fair-faced concrete: form panels with tie holes
           vec2 fc = vec2(u / 0.9, v / 0.6), ff = fract(fc);
@@ -563,6 +571,17 @@ uniform vec3 uZen, uHor, uSunW;
         wlo = op.xy; whi = op.zw;
       }
       // ---- colour split within one building (survey: almost no Tokyo building is a single colour).
+      if (type < 0.5) {
+        // houses: a concrete footing, and often one storey in a second siding colour
+        vec3 w0 = max(diffuseColor.rgb, vec3(0.05));
+        float sH = hh(vec3(seed, 31.0, 2.0)), sH2 = hh(vec3(seed, 32.0, 4.0));
+        if (sH < 0.5 && H > 5.2) {
+          vec3 c2 = sH2 < 0.35 ? w0 * 0.66 : sH2 < 0.6 ? vec3(0.36, 0.30, 0.25) : sH2 < 0.8 ? vec3(0.86, 0.84, 0.79) : vec3(0.33, 0.36, 0.40);
+          float up2 = smoothstep(2.86, 2.9, v);
+          base = mix(base, base * (c2 / w0), sH < 0.25 ? up2 : 1.0 - up2);
+        }
+        base = mix(base, vec3(0.63, 0.63, 0.61), 1.0 - smoothstep(0.36, 0.4, v));
+      }
       if (type > 0.5 && type < 3.5) {
         vec3 wall0 = max(diffuseColor.rgb, vec3(0.05));
         float sA = hh(vec3(seed, 21.0, 3.0)), sB = hh(vec3(seed, 22.0, 5.0)), sC = hh(vec3(seed, 23.0, 7.0));
@@ -582,6 +601,10 @@ uniform vec3 uZen, uHor, uSunW;
           base = mix(base, vec3(0.52, 0.53, 0.53) * (0.75 + 0.25 * step(0.5, fract(vWPos.y / 1.8 + 0.03)) ), pipe * step(v, H - 0.8));
         }
         float bmS = gridF ? mod(floor((vFace2.w + 0.5) / 100.0), 10.0) : 0.0;
+        if (gridF && bmS > 0.5 && !backW && sA < 0.6) {
+          // マンション: the end piers of the balcony front in the second colour
+          base = mix(base, base * (acc / wall0), 1.0 - step(0.0, cell.x) * step(cell.x, vFace.z));
+        }
         if (!balc && !backW && bmS < 0.5 && sA < 0.55) {
           // spandrel bands (horizontal) or pier strips (vertical) in the second colour
           bool hz = sA < 0.3;
@@ -700,7 +723,7 @@ uniform vec3 uZen, uHor, uSunW;
         vec3 awc = vec3(0.7, 0.2, 0.18);
         float ac = hh(vec3(seed, face, 9.0));
         awc = ac < 0.25 ? vec3(0.18, 0.36, 0.28) : ac < 0.5 ? vec3(0.62, 0.17, 0.15) : ac < 0.75 ? vec3(0.2, 0.3, 0.5) : vec3(0.55, 0.45, 0.3);
-        diffuseColor.rgb = mix(diffuseColor.rgb, awc, aw);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 0.8, awc, 0.2), aw);   // signs v2 carries the colour now; this stays a plain canopy
         wEm += vec3(1.0, 0.82, 0.6) * sf * uNight * 0.34 * mix(0.45, 1.0, smoothstep(0.4, 3.0, v)) * (0.6 + 0.4 * hh(vec3(floor(u / 6.0), seed, 4.0))) * step(0.3, hh(vec3(floor(u / 6.0), seed, 1.0)));
         glassK = max(glassK, sf * 0.8); wmask = max(wmask, sf * 0.0);
       }
