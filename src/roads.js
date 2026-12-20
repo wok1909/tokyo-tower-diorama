@@ -992,23 +992,25 @@ export function buildRiver(river, season) {
 //     rounds the concave corners into kerb radii (no overlaps, no gaps, by construction).
 //  G: distance to the second-nearest street (same encoding)
 //  B: footway width of the nearest street (m · 20)       A: junction mask (inside two streets)
-export function buildRoadTex(G, N = 2048) {
+// Self-contained (runs on a worker). edges: [{p, w, c, up, tunnel, len}] indexed by id; adj: node -> edge ids.
+export function roadField(edges, nodes, adj, N) {
   const HALF = 1000, tx = (2 * HALF) / N, BAND = 8;
   const ok = (E) => !E.up && !(E.tunnel && E.len >= 80) && E.len > 0.5 && E.c <= 12;
   const SIDEW = (E) => (E.c <= 8 ? 2.6 : 0);
   // chains: edges joined through simple (degree-2) nodes share an id, so a smooth union is applied
   // only between different streets, never at a plain bend or way split
-  const par = new Int32Array(G.edges.length).map((_, i) => i);
+  const par = new Int32Array(edges.length).map((_, i) => i);
   const find = (i) => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
-  G.nodes.forEach((_, k) => {
-    const inc = G.adj[k].filter(({ e }) => ok(G.edges[e]));
-    if (inc.length === 2) { const a = find(inc[0].e), b = find(inc[1].e); if (a !== b) par[a] = b; }
+  nodes.forEach((_, k) => {
+    const inc = adj[k].filter((e) => ok(edges[e]));
+    if (inc.length === 2) { const a = find(inc[0]), b = find(inc[1]); if (a !== b) par[a] = b; }
   });
   const d1 = new Float32Array(N * N).fill(BAND), d2 = new Float32Array(N * N).fill(BAND);
   const c1 = new Int32Array(N * N).fill(-1), sw = new Float32Array(N * N);
-  for (const e of G.edges) {
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
     if (!ok(e)) continue;
-    const hw = e.w / 2, ch = find(e.id), swe = SIDEW(e), R = hw + BAND;
+    const hw = e.w / 2, ch = find(ei), swe = SIDEW(e), R = hw + BAND, R2 = R * R;
     for (let s = 0; s < e.p.length - 1; s++) {
       const [ax, an] = e.p[s], [bx, bn] = e.p[s + 1];
       const dx = bx - ax, dn = bn - an, L2 = dx * dx + dn * dn || 1e-9;
@@ -1019,8 +1021,9 @@ export function buildRoadTex(G, N = 2048) {
         for (let i = i0; i <= i1; i++) {
           const x = -HALF + (i + 0.5) * tx;
           let t = ((x - ax) * dx + (n - an) * dn) / L2; t = t < 0 ? 0 : t > 1 ? 1 : t;
-          const d = Math.hypot(x - ax - dx * t, n - an - dn * t) - hw;
-          if (d >= BAND) continue;
+          const qx = x - ax - dx * t, qn = n - an - dn * t, q2 = qx * qx + qn * qn;
+          if (q2 >= R2) continue;
+          const d = Math.sqrt(q2) - hw;
           const k = j * N + i;
           if (d < d1[k]) { if (c1[k] !== ch) d2[k] = d1[k]; d1[k] = d; c1[k] = ch; sw[k] = swe; }
           else if (c1[k] !== ch && d < d2[k]) d2[k] = d;
@@ -1033,16 +1036,16 @@ export function buildRoadTex(G, N = 2048) {
   // the corner radius follows the narrower street: a 4 m alley gets a tight kerb return, an avenue a wide one
   // (a fixed radius bulged small junctions into round blobs)
   const jz = new Float32Array(N * N), jk = new Float32Array(N * N);
-  G.nodes.forEach(([x, n], k) => {
-    const inc = G.adj[k].filter(({ e }) => ok(G.edges[e]));
-    if (inc.length < 3 || new Set(inc.map(({ e }) => find(e))).size < 2) return;
-    let r = 0, hmin = 1e9; for (const { e } of inc) { r = Math.max(r, G.edges[e].w / 2); hmin = Math.min(hmin, G.edges[e].w / 2); }
+  nodes.forEach(([x, n], k) => {
+    const inc = adj[k].filter((e) => ok(edges[e]));
+    if (inc.length < 3 || new Set(inc.map((e) => find(e))).size < 2) return;
+    let r = 0, hmin = 1e9; for (const e of inc) { r = Math.max(r, edges[e].w / 2); hmin = Math.min(hmin, edges[e].w / 2); }
     const Kn = Math.max(1.0, Math.min(6, Math.max(hmin * 0.8, r * 0.5)));
     r += 2 + Kn; const fade = 2 + Kn * 0.5, R2 = r + fade;
     const i0 = Math.max(0, Math.floor((x - R2 + HALF) / tx)), i1 = Math.min(N - 1, Math.ceil((x + R2 + HALF) / tx));
     const j0 = Math.max(0, Math.floor((n - R2 + HALF) / tx)), j1 = Math.min(N - 1, Math.ceil((n + R2 + HALF) / tx));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const dd = Math.hypot(-HALF + (i + 0.5) * tx - x, -HALF + (j + 0.5) * tx - n);
+      const ux = -HALF + (i + 0.5) * tx - x, un = -HALF + (j + 0.5) * tx - n, dd = Math.sqrt(ux * ux + un * un);
       const w = 1 - Math.min(1, Math.max(0, (dd - r) / fade));
       const q = j * N + i; if (w > jz[q]) { jz[q] = w; jk[q] = Kn; }
     }
@@ -1058,6 +1061,10 @@ export function buildRoadTex(G, N = 2048) {
     out[k * 4 + 2] = Math.max(0, Math.min(255, Math.round(sw[k] * 20)));
     out[k * 4 + 3] = b < 0.4 && jz[k] > 0.5 ? 255 : 0;
   }
+  return out;
+}
+export const roadArgs = (G, N) => [G.edges.map((e) => ({ p: e.p, w: e.w, c: e.c, up: e.up, tunnel: e.tunnel, len: e.len })), G.nodes.map((q) => [q[0], q[1]]), G.adj.map((l) => l.map((q) => q.e)), N];
+export function roadTex(out, N) {
   const tex = new THREE.DataTexture(out, N, N, THREE.RGBAFormat);
   tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true;
   tex.colorSpace = THREE.NoColorSpace; tex.needsUpdate = true;

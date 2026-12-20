@@ -141,30 +141,14 @@ export function paintGround(d, season, T, renderer, mask) {
   // pedestrian areas / footways under roads
   g.fillStyle = C('path');
   for (const r of d.roads) if (r.c === 16) { path(r.p, true); g.fill(); }
-  g.strokeStyle = C('path');
-  for (const r of d.roads) if (r.c === 13 || r.c === 14 || r.c === 15) { g.lineWidth = ROAD_W[r.c] * s; path(r.p); g.stroke(); }
-  // vehicular roads are real geometry (roads.js); nothing painted here
-  // what sits between Tokyo buildings: concrete aprons, tiled entrances, asphalt car spaces; green only
-  // as narrow shrub strips (no lawns -- the city is paved wall to wall outside parks)
-  {
-    const bp = (p) => { g.beginPath(); p.forEach(([x, n], i) => { const px = (x + W.HALF) * s, py = (W.HALF - n) * s; i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.closePath(); };
-    g.save(); g.lineJoin = 'miter';
-    const feet = allFeet(d);
-    feet.forEach((bp_, i) => {
-      const hv = hash(i * 1.37 + 4.1);
-      if (hv < 0.3) return;
-      g.globalAlpha = 0.6 + 0.35 * hash(i + 7.7);
-      g.strokeStyle = hv < 0.45 ? C('lot') : C('apron'); g.lineWidth = (2 + 6 * hash(i + 2.2)) * s;
-      bp(bp_); g.stroke();
-    });
-    g.globalAlpha = 1;
-    feet.forEach((bp_, i) => {
-      if (hash(i * 2.91 + 0.7) > 0.05) return;
-      g.strokeStyle = C('yard'); g.lineWidth = (0.8 + 0.7 * hash(i + 5.5)) * s;
-      bp(bp_); g.stroke();
-    });
-    g.restore();
+  // footpaths: gravel in parks and woods, pavers in the city (the terrain shader redraws both sharp close up)
+  markParkPaths(d);
+  for (const r of d.roads) if (r.c === 13 || r.c === 14 || r.c === 15) {
+    g.strokeStyle = r._park ? C('path') : ['#c2bcb1', '#bfb9ae', '#c0b8ab', '#d9dcdf'][season];
+    g.lineWidth = ROAD_W[r.c] * s; path(r.p); g.stroke();
   }
+  // vehicular roads are real geometry (roads.js); nothing painted here
+  // (aprons, car spaces and shrub strips around buildings are drawn by the terrain shader from the lot field)
   // hero zone around the tower: graded aerial photo, feathered into the painted map
   if (d.ortho) {
     const o = d.ortho, R0 = 240, R1 = 330;
@@ -219,7 +203,16 @@ export function paintGround(d, season, T, renderer, mask) {
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return tex;
 }
-// Unbuilt open land: where lawns / shrub patches grow (strongest on slopes -- Tokyo's hillsides are mostly
+// a footpath is a park path (gravel) when its middle lies in a park or wood; otherwise it is city paving
+export function markParkPaths(d) {
+  if (d._parkPaths) return;
+  d._parkPaths = true;
+  const parks = d.areas.filter((a) => a.k === 0 || a.k === 1).map((a) => a.p);
+  const inP = (x, n, p) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > n) !== (p[j][1] > n) && x < ((p[j][0] - p[i][0]) * (n - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
+  for (const r of d.roads) if (r.c === 13 || r.c === 14 || r.c === 15) { const m = r.p[r.p.length >> 1]; r._park = parks.some((p) => inP(m[0], m[1], p)); }
+}
+// Unbuilt open land: where lawns / shrub patches grow
+// B = park-path zone (the shader paints footpaths there as gravel, elsewhere as pavers). (strongest on slopes -- Tokyo's hillsides are mostly
 // wooded). R = growth field (the shader thresholds it, so the outline stays sharp), G = how wooded.
 export function buildOpenTex(d, mask) {
   const M = 1024, out = new Uint8Array(M * M * 4), vn = valueNoise(377);
@@ -231,6 +224,23 @@ export function buildOpenTex(d, mask) {
     const k = (j * M + i) * 4;
     out[k] = Math.max(0, Math.min(255, Math.round(128 + (nz - 0.55 + sl * 1.6) * 255)));
     out[k + 1] = sl > 0.18 ? 153 : 38; out[k + 3] = 255;
+  }
+  markParkPaths(d);
+  const tm = 2000 / M;
+  for (const r of d.roads) {
+    if (!r._park) continue;
+    const R = ROAD_W[r.c] / 2 + 1.5, R2 = R * R;
+    for (let q = 0; q < r.p.length - 1; q++) {
+      const [ax, an] = r.p[q], [bx, bn] = r.p[q + 1], dx = bx - ax, dn = bn - an, L2 = dx * dx + dn * dn || 1e-9;
+      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - R + W.HALF) / tm)), i1 = Math.min(M - 1, Math.ceil((Math.max(ax, bx) + R + W.HALF) / tm));
+      const j0 = Math.max(0, Math.floor((Math.min(an, bn) - R + W.HALF) / tm)), j1 = Math.min(M - 1, Math.ceil((Math.max(an, bn) + R + W.HALF) / tm));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const x = (i + 0.5) * tm - W.HALF - ax, n = (j + 0.5) * tm - W.HALF - an;
+        let t = (x * dx + n * dn) / L2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = x - dx * t, en = n - dn * t;
+        if (ex * ex + en * en < R2) out[(j * M + i) * 4 + 2] = 255;
+      }
+    }
   }
   const tex = new THREE.DataTexture(out, M, M, THREE.RGBAFormat);
   tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.colorSpace = THREE.NoColorSpace; tex.needsUpdate = true;

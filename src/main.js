@@ -10,7 +10,8 @@ import { WindowModules } from './windows.js';
 import { faceLayout, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
 import * as GR from './grade.js';
-import { buildLotTex, LOT_GLSL } from './ground.js';
+import { lotField, lotArgs, lotTex, LOT_GLSL } from './ground.js';
+import { offload } from './work.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
@@ -741,7 +742,7 @@ function buildHeightField(roots) {
 }
 
 // ---------------------------------------------------------------- streets painted from a distance field (Namsan-style)
-const ROADU = { uRT: { value: 1 / 2048 }, uOpen: { value: null }, uYard: { value: new THREE.Color() }, uWood: { value: new THREE.Color() }, uLot: { value: null }, uPath: { value: new THREE.Color('#d9cdb4') }, uRoad: { value: null }, uAsph: { value: new THREE.Color('#55585d') }, uSide: { value: new THREE.Color('#c2bcb1') }, uSnow: { value: 0 } };
+const ROADU = { uLotC: { value: new THREE.Color() }, uApron: { value: new THREE.Color() }, uRT: { value: 1 / 2048 }, uOpen: { value: null }, uYard: { value: new THREE.Color() }, uWood: { value: new THREE.Color() }, uLot: { value: null }, uPath: { value: new THREE.Color('#d9cdb4') }, uRoad: { value: null }, uAsph: { value: new THREE.Color('#55585d') }, uSide: { value: new THREE.Color('#c2bcb1') }, uSnow: { value: 0 } };
 const STREET_GLSL = `
   {
     vec2 P = vec2(vGP.x, -vGP.z);
@@ -842,17 +843,19 @@ function buildTerrain(tex) {
     Object.assign(sh.uniforms, ROADU);
     sh.vertexShader = 'varying vec3 vGP;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vGP = position;');
     sh.fragmentShader = `varying vec3 vGP;
-uniform sampler2D uRoad, uLot, uOpen; uniform vec3 uAsph, uSide, uPath, uYard, uWood; uniform float uSnow, uRT;
+uniform sampler2D uRoad, uLot, uOpen; uniform vec3 uAsph, uSide, uPath, uYard, uWood, uLotC, uApron; uniform float uSnow, uRT;
 float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(gh(i), gh(i + vec2(1, 0)), f.x), mix(gh(i + vec2(0, 1)), gh(i + vec2(1, 1)), f.x), f.y); }
 ` + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  float gLawn = 0.0, gPark = 0.0;
   {
     // lawns and shrub patches on unbuilt land: thresholded growth field -> clean outline at any zoom
     vec2 ouv = (vec2(vGP.x, -vGP.z) + 1000.0) / 2000.0;
     vec4 O = texture2D(uOpen, ouv);
-    float of = (O.r * 255.0 - 128.0) / 255.0, ow = max(fwidth(O.r) * 1.2, 0.012);
-    float lawn = smoothstep(0.1 - ow, 0.1 + ow, of) * step(0.5, O.a);
+    float of = (O.r * 255.0 - 128.0) / 255.0;
+    float lawn = clamp((of - 0.1) / max(fwidth(of), 1e-5) + 0.5, 0.0, 1.0) * step(0.5, O.a);   // always about a pixel wide
+    gLawn = lawn; gPark = O.b;
     vec3 lc = mix(uYard, uWood, O.g) * (0.9 + 0.2 * gn(vGP.xz * 0.21 + 7.0));
     diffuseColor.rgb = mix(diffuseColor.rgb, lc, lawn * 0.92);
   }
@@ -1343,7 +1346,7 @@ function streetSeason() {
   ROADU.uSide.value.set(['#c2bcb1', '#bfb9ae', '#c0b8ab', '#d9dcdf'][state.season]);
   ROADU.uSnow.value = state.season === 3 ? 1 : 0;
   ROADU.uPath.value.set(['#d9cdb4', '#d6c9ae', '#d4c3a4', '#f1f3f5'][state.season]);
-  ROADU.uYard.value.set(O.groundColor('yard', state.season)); ROADU.uWood.value.set(O.groundColor('forest', state.season));
+  ROADU.uYard.value.set(O.groundColor('yard', state.season)); ROADU.uWood.value.set(O.groundColor('forest', state.season)); ROADU.uLotC.value.set(O.groundColor('lot', state.season)); ROADU.uApron.value.set(O.groundColor('apron', state.season));
 }
 function applySeason() {
   streetSeason();
@@ -1678,6 +1681,13 @@ async function boot() {
   progress('PLATEAU 건물 받는 중');
   const G = RD.decodeGraph(data.graph);
   data.G = G; data.onRoad = RD.makeRoadTest(G, data.crossings);
+  // the two ground distance fields are built on worker threads while the rest of the scene loads
+  const RN = coarse ? 2048 : 4096, tF = performance.now();
+  { const far = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1, THREE.RGBAFormat); far.needsUpdate = true; ROADU.uLot.value = far; }
+  const fields = Promise.all([offload(RD.roadField, RD.roadArgs(G, RN)), offload(lotField, lotArgs(data))]).then(([r, l]) => {
+    ROADU.uRoad.value = RD.roadTex(r, RN); ROADU.uRT.value = 1 / RN; ROADU.uLot.value = lotTex(l); window.__lot = true;
+    console.log('ground fields', Math.round(performance.now() - tF), 'ms');
+  });
   const B = O.buildPlateau(data.plateau, await loadBin('bldg.b64.txt'), data.onRoad, data.pads);
   // which facade exists at a given height (setback floors): bi -> wall records
   const planesBy = new Map(); for (const P of B.planes) { if (!planesBy.has(P.bi)) planesBy.set(P.bi, []); planesBy.get(P.bi).push(P); }
@@ -1748,9 +1758,7 @@ async function boot() {
   progress('나무 심는 중');
   await tick();
   streetSeason();
-  { const far = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1, THREE.RGBAFormat); far.needsUpdate = true; ROADU.uLot.value = far; }
-  buildLotTex(data).then((t) => { ROADU.uLot.value = t; window.__lot = true; invalidate(); });
-  { const t0 = performance.now(); ROADU.uRoad.value = RD.buildRoadTex(G, coarse ? 2048 : 4096); ROADU.uRT.value = 1 / (coarse ? 2048 : 4096); console.log('road field', Math.round(performance.now() - t0), 'ms'); }
+  window.__data = data;
   const trees = buildTrees(O.buildTreeList(data, mask));
   scene.add(trees.grp);
   let site = S.buildSite(data, mask, state.season); scene.add(site);
@@ -1791,6 +1799,7 @@ async function boot() {
   addHAO(terrain.material, 0.9); addHAO(bMain.material); addHAO(bDet.material);
   for (const r of [lm, nh, site, ft, decks]) haoTree(r, 0.9);
   setTimeout(() => { for (const m of pickList()) ensureBVH(m); }, 1500);
+  await fields;
   applyCars();
   sanitizeGeo(scene);
   seasonTrees(trees, state.season);
