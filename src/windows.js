@@ -112,7 +112,7 @@ export class WindowModules {
     }
   }
   update(x, n, R) {
-    if (R <= 0) { if (this.mesh.count) { this.mesh.count = 0; this.last = null; return true; } return false; }
+    if (R <= 0) { if (this.mesh.count) { this.mesh.count = 0; this.mesh.visible = false; this.last = null; return true; } return false; }
     if (this.last && Math.hypot(x - this.last[0], n - this.last[1]) < 10 && Math.abs(R - this.last[2]) < R * 0.2) return false;
     this.last = [x, n, R];
     this.n = 0;
@@ -128,7 +128,7 @@ export class WindowModules {
     }
     list.sort((a, b) => a[0] - b[0]);
     for (const [, P] of list) { if (this.n >= this.cap) break; this.gen(P); }
-    this.mesh.count = this.n;
+    this.mesh.count = this.n; this.mesh.visible = this.n > 0;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     return true;

@@ -76,7 +76,7 @@ export class Facades {
         const key = gx * 10007 + gn; if (!this.grid.has(key)) this.grid.set(key, []); this.grid.get(key).push(k);
       }
     });
-    const mk = (geo, mat, cap, cast = true) => { const m = new THREE.InstancedMesh(geo, mat, cap); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.setColorAt(0, new THREE.Color()); m.instanceColor.setUsage(THREE.DynamicDrawUsage); m.count = 0; m.castShadow = cast; m.receiveShadow = true; m.frustumCulled = false; return m; };
+    const mk = (geo, mat, cap, cast = true) => { const m = new THREE.InstancedMesh(geo, mat, cap); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.setColorAt(0, new THREE.Color()); m.instanceColor.setUsage(THREE.DynamicDrawUsage); m.count = 0; m.visible = false; m.castShadow = cast; m.receiveShadow = true; m.frustumCulled = false; return m; };
     const wM = new THREE.MeshStandardMaterial({ color: '#e8e8e3', roughness: 0.6 });
     this.kinds = {
       box: mk(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8, metalness: 0.02 }), 200000),
@@ -172,7 +172,7 @@ export class Facades {
   }
   update(x, n, R) {
     const K = this.kinds;
-    if (R <= 0) { if (this.last) { for (const m of Object.values(K)) m.count = 0; this.last = null; return true; } return false; }
+    if (R <= 0) { if (this.last) { for (const m of Object.values(K)) { m.count = 0; m.visible = false; } this.last = null; return true; } return false; }
     if (this.last && Math.hypot(x - this.last[0], n - this.last[1]) < 10 && Math.abs(R - this.last[2]) < R * 0.2) return false;
     this.last = [x, n, R];
     const seen = new Set(), list = [];
@@ -198,7 +198,7 @@ export class Facades {
         K[k].instanceMatrix.array.set(c[k][0], fill[k] * 16); K[k].instanceColor.array.set(c[k][1], fill[k] * 3); fill[k] += n2;
       }
     }
-    for (const k of Object.keys(K)) { K[k].count = fill[k]; K[k].instanceMatrix.needsUpdate = true; K[k].instanceColor.needsUpdate = true; }
+    for (const k of Object.keys(K)) { K[k].count = fill[k]; K[k].visible = fill[k] > 0; K[k].instanceMatrix.needsUpdate = true; K[k].instanceColor.needsUpdate = true; }
     return true;
   }
 }

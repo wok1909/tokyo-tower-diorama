@@ -254,7 +254,7 @@ export function buildDetailTrees(trees, U, onSwap) {
       if (!sub.length) continue;
       const G = buildGeo(sp, v);
       const L = new THREE.InstancedMesh(G.leaf, lm, sub.length), B = new THREE.InstancedMesh(G.bark, bm, sub.length);
-      L.setColorAt(0, new THREE.Color()); L.count = 0; B.count = 0;
+      L.setColorAt(0, new THREE.Color()); L.count = 0; B.count = 0; L.visible = B.visible = false;
       L.frustumCulled = B.frustumCulled = false;
       L.castShadow = B.castShadow = true; L.receiveShadow = B.receiveShadow = true; L.customDepthMaterial = depth;
       const ci = combos.length; sub.forEach((t) => { t.combo = ci; });
@@ -286,7 +286,7 @@ export function buildDetailTrees(trees, U, onSwap) {
       if (t.leafHide) s.multiplyScalar(0.0001), m.compose(p, q, s);
       c.L.setMatrixAt(i, m); c.L.setColorAt(i, t.lc || white); c.L.count = i + 1;
     }
-    for (const c of combos) { c.L.instanceMatrix.needsUpdate = c.B.instanceMatrix.needsUpdate = true; c.L.instanceColor.needsUpdate = true; }
+    for (const c of combos) { c.L.visible = c.L.count > 0; c.B.visible = c.B.count > 0; c.L.instanceMatrix.needsUpdate = c.B.instanceMatrix.needsUpdate = true; c.L.instanceColor.needsUpdate = true; }
     return true;
   }
   return { grp, update, refresh: () => { last = null; if (!active.size) return; const a = active; active = new Set(); for (const t of a) active.add(t); }, active: () => active };

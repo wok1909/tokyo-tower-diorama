@@ -10,6 +10,7 @@ import { WindowModules } from './windows.js';
 import { faceLayout, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
 import * as GR from './grade.js';
+import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
@@ -166,6 +167,7 @@ const sun = new THREE.DirectionalLight('#fff4e4', 3);
 sun.castShadow = true;
 const SM = coarse ? 2048 : 4096;
 sun.shadow.mapSize.set(SM, SM);
+sun.shadow.autoUpdate = false;
 Object.assign(sun.shadow.camera, { left: -1150, right: 1150, top: 1150, bottom: -1150, near: 10, far: 6000 });
 sun.shadow.bias = -0.0004;
 sun.shadow.radius = 2;
@@ -242,7 +244,7 @@ function buildDropShadow() {
 // ---------------------------------------------------------------- view-fitted shadow frustum
 const SUN_DIR = new THREE.Vector3(0.3, 0.8, 0.5).normalize();
 const _ndc = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _lp = new THREE.Vector3();
-const _lightView = new THREE.Matrix4(), _lastFit = { key: '' };
+const _lightView = new THREE.Matrix4(), _lastFit = { key: '' }, _held = { inv: null };
 function fitShadow(force) {
   const camera = curCam();
   camera.updateMatrixWorld();
@@ -266,6 +268,15 @@ function fitShadow(force) {
       pts.push(p);
     }
   }
+  // Hold: while the visible region stays inside the padded region the shadow map was last rendered for
+  // (and is not much smaller than it), keep that map -- panning then costs no shadow pass at all.
+  let hold = false;
+  if (!force && _held.inv && _held.eye === !!eye) {
+    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+    for (const p of pts) { _lp.copy(p).applyMatrix4(_held.inv); a0 = Math.min(a0, _lp.x); a1 = Math.max(a1, _lp.x); b0 = Math.min(b0, _lp.y); b1 = Math.max(b1, _lp.y); }
+    hold = a0 >= _held.l && a1 <= _held.r && b0 >= _held.b && b1 <= _held.t && Math.max(a1 - a0, b1 - b0) > 0.42 * Math.max(_held.r - _held.l, _held.t - _held.b);
+  }
+  if (!hold) {
   const c = new THREE.Vector3(); pts.forEach((p) => c.add(p)); c.multiplyScalar(1 / pts.length);
   sun.position.copy(c).addScaledVector(SUN_DIR, 3000);
   sun.target.position.copy(c);
@@ -275,7 +286,7 @@ function fitShadow(force) {
   const inv = _lightView.clone().invert();
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const p of pts) { _lp.copy(p).applyMatrix4(inv); x0 = Math.min(x0, _lp.x); x1 = Math.max(x1, _lp.x); y0 = Math.min(y0, _lp.y); y1 = Math.max(y1, _lp.y); }
-  const pad = 12;
+  const pad = 12 + (force ? 0 : 0.22 * Math.max(x1 - x0, y1 - y0));
   let w = Math.min(2600, Math.max(140, x1 - x0 + pad * 2)), h = Math.min(2600, Math.max(140, y1 - y0 + pad * 2));
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   // snap to shadow-map texels to avoid shimmering while panning
@@ -286,6 +297,9 @@ function fitShadow(force) {
   sc.near = 100; sc.far = 6500;
   sc.updateProjectionMatrix();
   sun.shadow.normalBias = 0.25 + 0.6 * Math.min(1, Math.max(w, h) / 2400);
+  _held.inv = inv; _held.l = sc.left; _held.r = sc.right; _held.b = sc.bottom; _held.t = sc.top; _held.eye = !!eye;
+  sun.shadow.needsUpdate = true;
+  }
   if (world) for (const m of world.traffic.meshes) { m.body.castShadow = m.det.castShadow = !!eye || camera.zoom > 4; }
   if (world) world.bDet.visible = !!eye || camera.zoom > 1.9;
   if (eye) {
@@ -795,12 +809,29 @@ const STREET_GLSL = `
 
 // ---------------------------------------------------------------- terrain + plinth
 function buildTerrain(tex) {
-  const N = W.gridSegments();
-  const g = new THREE.PlaneGeometry(2 * W.HALF, 2 * W.HALF, N, N);
-  g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) p.setY(i, W.height(p.getX(i), -p.getZ(i)));
-  g.computeVertexNormals();
+  // Tiled terrain with levels of detail: 125 m tiles, each built on demand at 2.5 / 5 / 12.5 m cells. The fine
+  // level is only used where a cell is larger than about a pixel, and off-screen tiles are frustum-culled.
+  // Normals come from the height field itself (no lighting seams); a skirt hides cracks between levels.
+  const N = W.gridSegments(), TC = 50, cellM = (2 * W.HALF) / N, STEPS = [1, 2, 5];
+  const tileGeo = (ti, tj, step) => {
+    const m = TC / step, pos = [], nor = [], uv = [], ind = [], dropY = step === 1 ? 0.5 : step === 2 ? 1.2 : 3;
+    const push = (i, j, drop) => {
+      const x = (ti + i) * cellM - W.HALF, n = (tj + j) * cellM - W.HALF, e = 1.25;
+      const nx = W.height(x - e, n) - W.height(x + e, n), nn = W.height(x, n - e) - W.height(x, n + e), l = Math.hypot(nx, 2 * e, nn);
+      pos.push(x, W.height(x, n) - drop, -n); nor.push(nx / l, (2 * e) / l, -nn / l); uv.push((x + W.HALF) / (2 * W.HALF), (n + W.HALF) / (2 * W.HALF));
+      return pos.length / 3 - 1;
+    };
+    for (let j = 0; j <= m; j++) for (let i = 0; i <= m; i++) push(i * step, j * step, 0);
+    const V = (i, j) => j * (m + 1) + i;
+    for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) ind.push(V(i, j), V(i + 1, j), V(i, j + 1), V(i + 1, j), V(i + 1, j + 1), V(i, j + 1));
+    const edge = (list) => { for (let k = 0; k < list.length - 1; k++) { const [ia, ja] = list[k], [ib, jb] = list[k + 1], a = V(ia, ja), b = V(ib, jb), c = push(ia * step, ja * step, dropY), d = push(ib * step, jb * step, dropY); ind.push(a, b, c, b, d, c, a, c, b, b, c, d); } };
+    const L = Array.from({ length: m + 1 }, (_, k) => k);
+    edge(L.map((k) => [k, 0])); edge(L.map((k) => [k, m])); edge(L.map((k) => [0, k])); edge(L.map((k) => [m, k]));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(ind); g.computeBoundingSphere(); g.computeBoundingBox();
+    return g;
+  };
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
   // fine, non-repeating ground grain in world space (the texture is ~0.5 m/px)
   mat.onBeforeCompile = (sh) => {
@@ -827,9 +858,33 @@ float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   }
   ${STREET_GLSL}`);
   };
-  const mesh = new THREE.Mesh(g, mat);
-  mesh.receiveShadow = true;
-  return mesh;
+  const grp = new THREE.Group(), tl = [];
+  for (let tj = 0; tj < N; tj += TC) for (let ti = 0; ti < N; ti += TC) {
+    const mesh = new THREE.Mesh(tileGeo(ti, tj, 5), mat); mesh.receiveShadow = true; grp.add(mesh);
+    tl.push({ mesh, ti, tj, geos: { 5: mesh.geometry }, cur: 5, cx: (ti + TC / 2) * cellM - W.HALF, cz: -((tj + TC / 2) * cellM - W.HALF) });
+  }
+  const tilesG = new THREE.Group(); for (const c of grp.children.slice()) tilesG.add(c);
+  const far = new THREE.Mesh(mergeGeometries(tl.map((t) => t.geos[5])), mat); far.receiveShadow = true; far.visible = false;
+  grp.add(tilesG, far);
+  grp.material = mat;
+  // mpp: metres per pixel (map view) or 0 with an eye position (walk / eye view: by distance)
+  grp.userData.lod = (mpp, ex, ez) => {
+    let ch = false;
+    const allFar = mpp >= 1.1;
+    if (far.visible !== allFar) { far.visible = allFar; tilesG.visible = !allFar; ch = true; }
+    if (allFar) return ch;
+    for (const t of tl) {
+      let st;
+      if (mpp > 0) st = mpp < 0.45 ? 1 : mpp < 1.1 ? 2 : 5;
+      else { const d = Math.hypot(t.cx - ex, t.cz - ez); st = d < 320 ? 1 : d < 700 ? 2 : 5; }
+      if (st === t.cur) continue;
+      t.mesh.geometry = t.geos[st] || (t.geos[st] = tileGeo(t.ti, t.tj, st)); t.cur = st; ch = true;
+    }
+    return ch;
+  };
+  // picking and the height-field bake always use the fine level
+  grp.userData.fine = (st = 1) => { far.visible = false; tilesG.visible = true; for (const t of tl) { t.mesh.geometry = t.geos[st] || (t.geos[st] = tileGeo(t.ti, t.tj, st)); t.cur = st; } };
+  return grp;
 }
 function buildPlinth() {
   const bottom = -70;
@@ -1027,8 +1082,8 @@ const CROWN = [
   { cy: 0.58, rx: 0.45, ry: 0.4, n: 6, cr: 0.26 },   // willow
   { cy: 0.6, rx: 0.48, ry: 0.33, n: 7, cr: 0.26 },   // weeping cherry
 ];
-function canopyGeo(sp) {
-  const R = W.rng(100 + sp), S = CROWN[sp];
+function canopyGeo(sp, far = false) {
+  const R = W.rng(100 + sp), S0 = CROWN[sp], S = far ? { ...S0, n: Math.min(4, S0.n), cr: S0.cr * 1.25 } : S0;
   const pos = [], nrm = [], ao = [], obj = [];
   const ico0 = new THREE.IcosahedronGeometry(1, 0).toNonIndexed().attributes.position;
   const ico1 = new THREE.IcosahedronGeometry(1, 1).toNonIndexed().attributes.position;
@@ -1043,7 +1098,7 @@ function canopyGeo(sp) {
   }
   const v = new THREE.Vector3(), n = new THREE.Vector3(), g = new THREE.Vector3();
   for (const { c, r, hi } of cl) {
-    const src = hi ? ico1 : ico0;
+    const src = hi && !far ? ico1 : ico0;
     const lump = R() * 10;
     const flat = sp === 5 ? 0.55 : 0.85;
     for (let i = 0; i < src.count; i++) {
@@ -1091,45 +1146,61 @@ function branchGeo() {
 const TREE_PILOT = () => true;
 function buildTrees(trees) {
   const grp = new THREE.Group();
-  const bySp = Array.from({ length: W.SPECIES }, () => []);
-  trees.forEach((t) => { t.bi = bySp[t.sp].length; bySp[t.sp].push(t); });
+  // light crowns, trunks and bare twigs live in 200 m tiles so off-screen trees are culled
+  const TS = 200, tiles = new Map();
+  for (const t of trees) { const k = Math.floor(t.x / TS) * 1000 + Math.floor(t.n / TS); if (!tiles.has(k)) tiles.set(k, []); tiles.get(k).push(t); }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), ax = new THREE.Vector3(0, 1, 0);
-  const canopies = [];
+  const canopies = [], small = [];
   const leafMat = patchFoliage(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 }), true);
   leafMat.color.setScalar(0.41);   // matched to the detailed leaf-card trees (texture x AO x crown shading)
-  bySp.forEach((list, sp) => {
-    const mesh = new THREE.InstancedMesh(canopyGeo(sp), leafMat, Math.max(1, list.length));
-    mesh.count = list.length;
-    mesh.castShadow = true; mesh.receiveShadow = true;
-    mesh.userData = { sp, list };
-    canopies.push(mesh); grp.add(mesh);
-  });
-  // trunks
+  const cGeo = Array.from({ length: W.SPECIES }, (_, sp) => canopyGeo(sp));
   const trunkGeo = new THREE.CylinderGeometry(0.05, 0.08, 0.5, 5).translate(0, 0.25, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: '#5a4a3e', roughness: 1 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
-  trunks.castShadow = true; grp.add(trunks);
-  // bare branches (winter deciduous)
-  const decid = trees.filter((t) => t.sp !== 0 && t.sp !== 5);
-  decid.forEach((t, i) => { t.di = i; });
-  const bare = new THREE.InstancedMesh(branchGeo(), patchFoliage(new THREE.MeshStandardMaterial({ color: '#6a5f55', roughness: 1 })), decid.length);
-  bare.castShadow = true; bare.visible = false; grp.add(bare);
-  const T = { grp, canopies, bare, trunks, trees, season: 0 };
+  const bGeo = branchGeo(), bMat = patchFoliage(new THREE.MeshStandardMaterial({ color: '#6a5f55', roughness: 1 }));
+  const bares = [];
+  const fit = (mesh, list) => { let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, y0 = 1e9, y1 = -1e9; for (const t of list) { x0 = Math.min(x0, t.x - t.r); x1 = Math.max(x1, t.x + t.r); z0 = Math.min(z0, -t.n - t.r); z1 = Math.max(z1, -t.n + t.r); y0 = Math.min(y0, t.y - 1); y1 = Math.max(y1, t.y + t.h); } mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2); };
+  for (const list of tiles.values()) {
+    const bySp = new Map();
+    for (const t of list) { if (!bySp.has(t.sp)) bySp.set(t.sp, []); bySp.get(t.sp).push(t); }
+    for (const [sp, L] of bySp) {
+      const mesh = new THREE.InstancedMesh(cGeo[sp], leafMat, L.length);
+      mesh.castShadow = true; mesh.receiveShadow = true; mesh.setColorAt(0, new THREE.Color());
+      L.forEach((t, i) => { t.cm = mesh; t.bi = i; });
+      fit(mesh, L); canopies.push(mesh); grp.add(mesh);
+    }
+    const tr = new THREE.InstancedMesh(trunkGeo, trunkMat, list.length); tr.castShadow = true;
+    list.forEach((t, i) => { t.tm = tr; t.ti = i; });
+    fit(tr, list); grp.add(tr); small.push(tr);
+    const decid = list.filter((t) => t.sp !== 0 && t.sp !== 5);
+    if (decid.length) { const br = new THREE.InstancedMesh(bGeo, bMat, decid.length); br.castShadow = true; br.visible = false; decid.forEach((t, i) => { t.bm = br; t.di = i; }); fit(br, decid); grp.add(br); bares.push(br); }
+  }
+  // far map views: every tile is on screen anyway, so one low-poly crown mesh per species replaces the tiles
+  const near = new THREE.Group(); for (const c of grp.children.slice()) near.add(c);
+  const farG = new THREE.Group(); farG.visible = false; grp.add(near, farG);
+  const farM = [];
+  for (let sp = 0; sp < W.SPECIES; sp++) {
+    const L = trees.filter((t) => t.sp === sp); if (!L.length) { farM.push(null); continue; }
+    const mesh = new THREE.InstancedMesh(canopyGeo(sp, true), leafMat, L.length); mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.setColorAt(0, new THREE.Color());
+    L.forEach((t, i) => { t.fi = i; }); farM.push(mesh); farG.add(mesh);
+  }
+  const T = { grp, canopies, bares, trees, season: 0, touched: new Set() };
+  T.far = (on) => { if (farG.visible === on) return false; farG.visible = on; near.visible = !on; return true; };
+  T.farM = farM;
   // light crown / trunk / bare twigs of one tree, honouring the detailed swap and the season
   T.place = (t) => {
     const col = TREE_COLORS[t.sp][T.season], off = t.on ? 0.0001 : 1;
     q.setFromAxisAngle(ax, t.rot); p.set(t.x, t.y - 0.5, -t.n);
     const k = col === null ? 0.0001 : off;
-    s.set(t.r * 2 * k, t.h * k, t.r * 2 * k); m.compose(p, q, s); canopies[t.sp].setMatrixAt(t.bi, m);
-    if (t.di !== undefined) { s.set(t.r * 2 * off, t.h * off, t.r * 2 * off); m.compose(p, q, s); bare.setMatrixAt(t.di, m); }
-    s.set(t.r * 1.2 * off, t.h * off, t.r * 1.2 * off); m.compose(p, q.identity(), s); trunks.setMatrixAt(t.ti, m);
+    s.set(t.r * 2 * k, t.h * k, t.r * 2 * k); m.compose(p, q, s); t.cm.setMatrixAt(t.bi, m); T.touched.add(t.cm);
+    if (!t.on) { const fm = farM[t.sp]; fm.setMatrixAt(t.fi, m); T.touched.add(fm); }
+    if (t.bm) { s.set(t.r * 2 * off, t.h * off, t.r * 2 * off); m.compose(p, q, s); t.bm.setMatrixAt(t.di, m); T.touched.add(t.bm); }
+    s.set(t.r * 1.2 * off, t.h * off, t.r * 1.2 * off); m.compose(p, q.identity(), s); t.tm.setMatrixAt(t.ti, m); T.touched.add(t.tm);
   };
-  trees.forEach((t, i) => { t.ti = i; });
-  T.dirty = () => { for (const c of canopies) c.instanceMatrix.needsUpdate = true; bare.instanceMatrix.needsUpdate = true; trunks.instanceMatrix.needsUpdate = true; };
-  const det = buildDetailTrees(trees.filter(TREE_PILOT), U, (t, on) => { t.on = on; T.place(t); T.dirtyFlag = true; });
+  T.dirty = () => { for (const im of T.touched) im.instanceMatrix.needsUpdate = true; T.touched.clear(); };
+  const det = buildDetailTrees(trees.filter(TREE_PILOT), U, (t, on) => { t.on = on; T.place(t); });
   grp.add(det.grp); T.det = det;
-  T.update = (x, n, R) => { const ch = det.update(x, n, R); if (T.dirtyFlag) { T.dirty(); T.dirtyFlag = false; } return ch; };
-  console.log('detail trees', trees.filter(TREE_PILOT).length);
+  T.update = (x, n, R) => { const ch = det.update(x, n, R); if (T.touched.size) T.dirty(); return ch; };
+  console.log('detail trees', trees.filter(TREE_PILOT).length, 'tree tiles', tiles.size, 'crown meshes', canopies.length);
   return T;
 }
 function seasonTrees(T, season) {
@@ -1149,10 +1220,11 @@ function seasonTrees(T, season) {
   }
   T.dirty();
   for (const m of T.canopies) if (m.instanceColor) m.instanceColor.needsUpdate = true;
-  T.bare.visible = season === 3;
+  for (const m of T.farM) if (m && m.instanceColor) m.instanceColor.needsUpdate = true;
+  for (const b of T.bares) b.visible = season === 3;
   T.det.refresh();
 }
-function canopies_set(T, t, c) { T.canopies[t.sp].setColorAt(t.bi, c); }
+function canopies_set(T, t, c) { t.cm.setColorAt(t.bi, c); T.farM[t.sp].setColorAt(t.fi, c); }
 
 // ---------------------------------------------------------------- street lamps
 function buildLamps(points, reds) {
@@ -1268,10 +1340,10 @@ function applySeason() {
     scene.remove(world.roadMesh);
     world.roadMesh.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
     world.roadMesh = RD.buildRoadMeshes(world.G, world.data.crossings, state.season, world.data.pits); _pick = null;
-    scene.add(world.roadMesh);
+    scene.add(world.roadMesh); tileize(world.roadMesh);
     scene.remove(world.site); world.site = S.buildSite(world.data, world.mask, state.season); scene.add(world.site); applyCars();
     scene.remove(world.nh); world.nh = NHm.buildNineHours(state.season); scene.add(world.nh);
-    scene.remove(world.lm); world.lm = LM.buildLandmarks(state.season); scene.add(world.lm); world.lm.add(world.stores); world.lm.userData.night.push(...world.stores.userData.night);
+    scene.remove(world.lm); world.lm = LM.buildLandmarks(state.season); mergeStatic(world.lm); scene.add(world.lm); world.lm.add(world.stores); world.lm.userData.night.push(...world.stores.userData.night);
     for (const r of [world.site, world.nh, world.lm]) haoTree(r, 0.9);
     _pick = null;
     sanitizeGeo(scene);
@@ -1690,6 +1762,11 @@ async function boot() {
   const furn = buildStreet(data); scene.add(furn); console.log('street', JSON.stringify(furn.userData.counts));
   const park = buildParking(data); scene.add(park); props.userData.night.push(...park.userData.night); console.log('parking', JSON.stringify(park.userData.counts));
   world = { data, mask, terrain, trees, traffic, lamps, tower, G, roadMesh, drop, bDet, bMain, site, nh, lm, ft, stores, poles, props, winMods, facades };
+  for (const mm of traffic.meshes) { mm.body.userData.dynamic = mm.det.userData.dynamic = true; } traffic.lights.userData.dynamic = true;
+  trees.grp.traverse((o) => { o.userData.dynamic = true; });
+  lm.remove(stores); console.log('merged', [lm, stores, nh, ft, site].map((g) => mergeStatic(g).join('>')).join(' ')); lm.add(stores);
+  console.log('tiled meshes', tileize(scene), tileStats().join('/'));
+  terrain.userData.fine(2);
   buildHeightField([terrain, bMain, bDet, lm, nh, site, ft, decks]);
   addHAO(terrain.material, 0.9); addHAO(bMain.material); addHAO(bDet.material);
   for (const r of [lm, nh, site, ft, decks]) haoTree(r, 0.9);
@@ -1700,16 +1777,26 @@ async function boot() {
   applySeason();
     goPreset(Number(QS.get('v') ?? 0), true);
   document.body.classList.add('ready');
-  $('stats').textContent = `건물 ${data.plateau.length.toLocaleString()} · 나무 ${trees.canopies.reduce((a, m) => a + m.count, 0).toLocaleString()} · 차량 ${traffic.cars.length.toLocaleString()}`;
-  if (QS.has('shot')) { window.__render = (n = 1) => { for (let i = 0; i < n; i++) { updateEye(); skyDome.visible = !!eye; if (eye) skyDome.position.copy(pcam.position); if (!eye) controls.update(); fitShadow(true); updateScale(); { const span = 2 * FR / camera.zoom; if (eye) { world.winMods.update(pcam.position.x, -pcam.position.z, 110); world.facades.update(pcam.position.x, -pcam.position.z, 90); world.trees.update(pcam.position.x, -pcam.position.z, 170); } else { world.winMods.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(160, span * 0.75) : 0); world.facades.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(140, span * 0.7) : 0); world.trees.update(controls.target.x, -controls.target.z, span < 700 ? Math.max(170, Math.min(400, span * 0.9)) : 0); } } { const span = 2 * FR / camera.zoom, w = world.poles.userData.wires; w.visible = !!eye || span < 700; w.material.opacity = eye ? 0.9 : 0.9 * Math.min(1, (700 - span) / 300); } composer.render(); } return true; }; window.__cam = (x, n, y, az, el, span) => { PRESETS.push({ id: 'dbg', label: '', t: [x, y, n], az, el, span }); goPreset(PRESETS.length - 1, true); }; window.__step = (t) => { for (let i = 0; i < t * 30; i++) world.traffic.update(1 / 30); }; window.__direct = () => { renderer.setRenderTarget(null); renderer.render(scene, camera); }; window.__stats = () => { const I = renderer.info; I.autoReset = false; I.reset(); const t0 = performance.now(); composer.render(); renderer.getContext().finish(); const dt = performance.now() - t0; let meshes = 0, vis = 0; scene.traverse((o) => { if (o.isMesh) { meshes++; if (o.visible) vis++; } }); const r = { tris: I.render.triangles, calls: I.render.calls, ms: Math.round(dt), meshes, programs: I.programs.length, geos: I.memory.geometries, tex: I.memory.textures, px: renderer.getDrawingBufferSize(new THREE.Vector2()).toArray() }; I.autoReset = true; return r; }; window.__info = () => { composer.render(); return [renderer.info.render.triangles, renderer.info.render.calls]; }; window.__pick = (px, py) => { const rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2(px / innerWidth * 2 - 1, -(py / innerHeight) * 2 + 1), camera); const h = rc.intersectObjects(scene.children, true)[0]; return h ? [h.object.type, h.point.x.toFixed(0), h.point.y.toFixed(0), (-h.point.z).toFixed(0), h.faceIndex, h.object.geometry.attributes.aInfo ? Array.from(h.object.geometry.attributes.aInfo.array.slice(h.face.a * 4, h.face.a * 4 + 4)).map((v) => v.toFixed(2)) : null] : null; }; window.__dbg = () => [controls.target.toArray().map(Math.round), camera.position.toArray().map(Math.round), camera.zoom.toFixed(2)]; window.__eye = (w, yawDeg, pitchDeg, fov) => { enterEye(w); if (yawDeg != null) { eye.yaw += yawDeg * Math.PI / 180; eye.pitch += pitchDeg * Math.PI / 180; } if (fov) eye.fov = fov; updateEye(); fitShadow(true); }; window.__walk = (x, n, yawDeg, snap) => enterWalk(x, n, yawDeg * Math.PI / 180, snap !== false); window.__walkStep = (sec, keys) => { keys.forEach((k) => controls.keys.add(k)); for (let i = 0; i < sec * 30; i++) stepWalk(1 / 30); keys.forEach((k) => controls.keys.delete(k)); return walk && [walk.x.toFixed(1), walk.n.toFixed(1), walk.feet.toFixed(2)]; }; window.__ctl = controls; window.__hao = HAOU; window.__cuts = CUTS; window.__ready = true; window.__scene = scene; window.__h = W.height; window.__camera = camera; window.__H = W.height; window.__V3 = THREE.Vector3; window.__world = world; return; }
+  $('stats').textContent = `건물 ${data.plateau.length.toLocaleString()} · 나무 ${trees.trees.length.toLocaleString()} · 차량 ${traffic.cars.length.toLocaleString()}`;
+  if (QS.has('shot')) { window.__shift = (dx, dz) => { controls.target.x += dx; controls.target.z += dz; camera.position.x += dx; camera.position.z += dz; }; window.__render = (n = 1, force = true) => { for (let i = 0; i < n; i++) { updateEye(); skyDome.visible = !!eye; if (eye) skyDome.position.copy(pcam.position); if (!eye) controls.update(); fitShadow(force); updateScale(); { const span = 2 * FR / camera.zoom; if (eye) { world.winMods.update(pcam.position.x, -pcam.position.z, 110); world.facades.update(pcam.position.x, -pcam.position.z, 90); world.trees.update(pcam.position.x, -pcam.position.z, 170); } else { world.winMods.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(160, span * 0.75) : 0); world.facades.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(140, span * 0.7) : 0); world.trees.update(controls.target.x, -controls.target.z, span < 380 ? Math.max(120, Math.min(260, span * 0.75)) : 0); } } world.terrain.userData.lod(eye ? 0 : (2 * FR / camera.zoom) / innerWidth, pcam.position.x, pcam.position.z); if (world.trees.far(!eye && (2 * FR / camera.zoom) / innerWidth > 0.75)) sun.shadow.needsUpdate = true; tileLOD(eye ? 0 : (2 * FR / camera.zoom) / innerWidth, pcam.position.x, pcam.position.y, pcam.position.z, innerHeight / (2 * Math.tan((pcam.fov * Math.PI) / 360))); { const span = 2 * FR / camera.zoom, w = world.poles.userData.wires; w.visible = !!eye || span < 700; w.material.opacity = eye ? 0.9 : 0.9 * Math.min(1, (700 - span) / 300); } composer.render(); } return true; }; window.__cam = (x, n, y, az, el, span) => { PRESETS.push({ id: 'dbg', label: '', t: [x, y, n], az, el, span }); goPreset(PRESETS.length - 1, true); }; window.__step = (t) => { for (let i = 0; i < t * 30; i++) world.traffic.update(1 / 30); }; window.__direct = () => { renderer.setRenderTarget(null); renderer.render(scene, camera); }; window.__stats = () => { const I = renderer.info; I.autoReset = false; I.reset(); const t0 = performance.now(); composer.render(); renderer.getContext().finish(); const dt = performance.now() - t0; let meshes = 0, vis = 0; scene.traverse((o) => { if (o.isMesh) { meshes++; if (o.visible) vis++; } }); const r = { shadow: sun.shadow.needsUpdate, tris: I.render.triangles, calls: I.render.calls, ms: Math.round(dt), meshes, programs: I.programs.length, geos: I.memory.geometries, tex: I.memory.textures, px: renderer.getDrawingBufferSize(new THREE.Vector2()).toArray() }; I.autoReset = true; return r; }; window.__info = () => { composer.render(); return [renderer.info.render.triangles, renderer.info.render.calls]; }; window.__pick = (px, py) => { const rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2(px / innerWidth * 2 - 1, -(py / innerHeight) * 2 + 1), camera); const h = rc.intersectObjects(scene.children, true)[0]; return h ? [h.object.type, h.point.x.toFixed(0), h.point.y.toFixed(0), (-h.point.z).toFixed(0), h.faceIndex, h.object.geometry.attributes.aInfo ? Array.from(h.object.geometry.attributes.aInfo.array.slice(h.face.a * 4, h.face.a * 4 + 4)).map((v) => v.toFixed(2)) : null] : null; }; window.__dbg = () => [controls.target.toArray().map(Math.round), camera.position.toArray().map(Math.round), camera.zoom.toFixed(2)]; window.__eye = (w, yawDeg, pitchDeg, fov) => { enterEye(w); if (yawDeg != null) { eye.yaw += yawDeg * Math.PI / 180; eye.pitch += pitchDeg * Math.PI / 180; } if (fov) eye.fov = fov; updateEye(); fitShadow(true); }; window.__walk = (x, n, yawDeg, snap) => enterWalk(x, n, yawDeg * Math.PI / 180, snap !== false); window.__walkStep = (sec, keys) => { keys.forEach((k) => controls.keys.add(k)); for (let i = 0; i < sec * 30; i++) stepWalk(1 / 30); keys.forEach((k) => controls.keys.delete(k)); return walk && [walk.x.toFixed(1), walk.n.toFixed(1), walk.feet.toFixed(2)]; }; window.__ctl = controls; window.__hao = HAOU; window.__cuts = CUTS; window.__ready = true; window.__scene = scene; window.__h = W.height; window.__camera = camera; window.__H = W.height; window.__V3 = THREE.Vector3; window.__world = world; return; }
   requestAnimationFrame(loop);
 }
 
 let last = performance.now();
 // on-demand drawing: a still view costs nothing; any input, UI change, camera motion or animation redraws
-let redraw = 3, lastBlink = -1;
+let redraw = 3, lastBlink = -1, _idleN = 0, _swapSig = -1;
+// ?hud : frame time / draw calls / triangles overlay, to compare devices and builds
+const HUD = QS.has('hud') ? Object.assign(document.body.appendChild(document.createElement('div')), { style: 'position:fixed;left:12px;bottom:64px;z-index:99;font:12px/1.5 ui-monospace,monospace;background:rgba(0,0,0,.72);color:#dff;padding:6px 10px;border-radius:8px;white-space:pre;pointer-events:none' }) : null;
+const _hud = { n: 0, cpu: 0, dt: 0 };
+function hudFrame(cpu, dt) {
+  _hud.n++; _hud.cpu += cpu; _hud.dt += dt;
+  if (_hud.n < 20) return;
+  const I = renderer.info, px = renderer.getDrawingBufferSize(new THREE.Vector2());
+  HUD.textContent = `${(1 / (_hud.dt / _hud.n)).toFixed(0)} fps  (cpu ${(_hud.cpu / _hud.n).toFixed(1)} ms)\ncalls ${I.render.calls}  tris ${(I.render.triangles / 1e6).toFixed(2)} M\n${px.x}x${px.y}  geo ${I.memory.geometries} tex ${I.memory.textures}`;
+  _hud.n = 0; _hud.cpu = 0; _hud.dt = 0;
+}
 const _lastCam = new THREE.Matrix4(), _lastProj = new THREE.Matrix4();
-function invalidate() { redraw = Math.max(redraw, 3); }
+function invalidate() { redraw = Math.max(redraw, 3); sun.shadow.needsUpdate = true; }
 for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup', 'input', 'change', 'click', 'touchmove', 'visibilitychange']) addEventListener(ev, invalidate, { passive: true });
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -1728,13 +1815,19 @@ function loop(now) {
   $('compass').firstElementChild.style.transform = `rotate(${-new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target)).theta}rad)`;
   fitShadow(false);
   updateScale();
-  { const span = 2 * FR / camera.zoom; if (eye) { world.winMods.update(pcam.position.x, -pcam.position.z, 110); world.facades.update(pcam.position.x, -pcam.position.z, 90); world.trees.update(pcam.position.x, -pcam.position.z, 170); } else { world.winMods.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(160, span * 0.75) : 0); world.facades.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(140, span * 0.7) : 0); world.trees.update(controls.target.x, -controls.target.z, span < 700 ? Math.max(170, Math.min(400, span * 0.9)) : 0); } }
-  { const span = 2 * FR / camera.zoom, w = world.poles.userData.wires; w.visible = !!eye || span < 700; w.material.opacity = eye ? 0.9 : 0.9 * Math.min(1, (700 - span) / 300); }
+  { const span = 2 * FR / camera.zoom; if (eye) { world.winMods.update(pcam.position.x, -pcam.position.z, 110); world.facades.update(pcam.position.x, -pcam.position.z, 90); world.trees.update(pcam.position.x, -pcam.position.z, 170); } else { world.winMods.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(160, span * 0.75) : 0); world.facades.update(controls.target.x, -controls.target.z, span < 320 ? Math.min(140, span * 0.7) : 0); world.trees.update(controls.target.x, -controls.target.z, span < 380 ? Math.max(120, Math.min(260, span * 0.75)) : 0); } }
+  world.terrain.userData.lod(eye ? 0 : (2 * FR / camera.zoom) / innerWidth, pcam.position.x, pcam.position.z); if (world.trees.far(!eye && (2 * FR / camera.zoom) / innerWidth > 0.75)) sun.shadow.needsUpdate = true; tileLOD(eye ? 0 : (2 * FR / camera.zoom) / innerWidth, pcam.position.x, pcam.position.y, pcam.position.z, innerHeight / (2 * Math.tan((pcam.fov * Math.PI) / 360))); { const span = 2 * FR / camera.zoom, w = world.poles.userData.wires; w.visible = !!eye || span < 700; w.material.opacity = eye ? 0.9 : 0.9 * Math.min(1, (700 - span) / 300); }
   const cam = curCam(); cam.updateMatrixWorld();
   const moved = !_lastCam.equals(cam.matrixWorld) || !_lastProj.equals(cam.projectionMatrix);
   const bl = U.uNight.value > 0.05 ? blink : 0;
-  if (moved || redraw > 0 || state.playing || state.traffic || eye || walk || bl !== lastBlink) {
+  { const sig = world.facades.kinds.box.count + 7 * world.trees.det.active().size + 13 * world.winMods.mesh.count; if (sig !== _swapSig) { _swapSig = sig; sun.shadow.needsUpdate = true; } }
+  if (state.playing || (state.traffic && world.traffic.meshes[0].body.castShadow)) sun.shadow.needsUpdate = true;
+  const idle = eye && !moved && (_idleN = (_idleN + 1) % 8) !== 0;
+  if ((moved || redraw > 0 || state.playing || state.traffic || eye || walk || bl !== lastBlink) && !(idle && !redraw && !state.playing && !state.traffic)) {
+    if (HUD) { renderer.info.autoReset = false; renderer.info.reset(); }
+    const tR = performance.now();
     composer.render();
+    if (HUD) hudFrame(performance.now() - tR, dt);
     _lastCam.copy(cam.matrixWorld); _lastProj.copy(cam.projectionMatrix); lastBlink = bl;
     if (redraw > 0) redraw--;
   }
