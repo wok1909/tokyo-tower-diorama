@@ -3,6 +3,7 @@ import { GLASSU, buildStores, CUTS } from './konbini.js';
 import { buildPoles } from './poles.js';
 import { buildProps } from './props.js';
 import { buildSigns } from './signs.js';
+import { tenantContext, planBuilding, buildSigns2 } from './signs2.js';
 import { buildBalconies } from './balcony.js';
 import { buildStreet } from './street.js';
 import { buildParking } from './parking.js';
@@ -16,6 +17,7 @@ import { buildImpostors } from './impostor.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
+const SIGN_ZONE = [400, 900, -250, 150];   // signs v2 pilot: 大門通り - 浜松町 (x0, x1, n0, n1); null = whole map
 const FLOOR_ZONE = null;   // stage 4 everywhere (set [x0, x1, n0, n1] to limit it to a pilot area)
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
@@ -1745,7 +1747,7 @@ async function loadData() {
   for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; progress(`OSM 데이터 받는 중 ${(got / 1048576).toFixed(1)}${total ? ' / ' + (total / 1048576).toFixed(1) : ''} MB`); }
   const raw = JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
   const d = O.decode(raw);
-  d.dem = raw.dem; d.plateau = raw.plateau; d.graph = raw.graph; d.crossings = raw.crossings;
+  d.dem = raw.dem; d.plateau = raw.plateau; d.graph = raw.graph; d.crossings = raw.crossings; d.pois = raw.pois || [];
   return d;
 }
 async function loadBin(url) {
@@ -1830,15 +1832,18 @@ async function boot() {
     P.lay = faceLayout(P); P.pilot = true;
   }
   // ---- stage 4: one floor grid per building + ground-floor types (FLOOR_ZONE = pilot area; null = whole map)
+  let SIGN = null;
   {
     const by = new Map();
+    const tctx = tenantContext(data, { zone: SIGN_ZONE, skip: (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), resid }), plans = [];
+    SIGN = { tctx, plans, by }; window.__sign = SIGN;
     for (const P of fplanes) {
       if (FLOOR_ZONE) { const sm = (P.s0 + P.s1) / 2, x = -P.nz * sm + P.nx * P.off, n = -(P.nx * sm + P.nz * P.off); if (x < FLOOR_ZONE[0] || x > FLOOR_ZONE[1] || n < FLOOR_ZONE[2] || n > FLOOR_ZONE[3]) continue; }
       if (!by.has(P.bi)) by.set(P.bi, []); by.get(P.bi).push(P);
     }
     for (const [bi, L] of by) {
       let ref = L[0], ra = -1; for (const P of L) { const ar = (P.s1 - P.s0) * (P.y1 - P.y0); if (ar > ra) { ra = ar; ref = P; } }
-      const T = ref.type, mode = resid.get(bi), G = buildingGrid(T, mode, ref.g0, L);
+      const T = ref.type, mode = resid.get(bi), G = buildingGrid(T, mode, ref.g0, L, tctx.hasGround(bi));
       let front = null;
       for (const P of L) {
         const oldLay = P.lay; P.lay = faceLayoutB(P, G); P.gt = 0; P.ent = -1;
@@ -1854,6 +1859,9 @@ async function boot() {
       const gt = mode === 'bal' ? (r < 0.45 ? 4 : r < 0.8 ? 2 : 1) : T === 1 || T === 4 ? (r < 0.5 ? 2 : 1) : T === 2 ? (r < 0.6 ? 1 : 3) : 1;
       for (const P of L) if (P.street && P.lay.GF > 0) P.gt = gt;
       if (front) front.ent = gt === 4 ? 0 : Math.floor(front.lay.cols / 2);
+      // real tenants (OpenStreetMap) and fill-ins take their bays; a face with a shop is a shopfront
+      const plan = planBuilding(tctx, bi, L, front);
+      if (plan) { plans.push(plan); for (const P of L) if (P.shops && P.shops.length) P.gt = 1; }
     }
   }
   {
@@ -1926,7 +1934,8 @@ async function boot() {
   scene.add(lamps.mesh, lamps.pole, lamps.red, lamps.pools);
   const poles = buildPoles(data, (x, n) => data.siteBlock(x, n)); scene.add(poles); console.log('poles', poles.userData.count);
   const props = buildProps(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), CUTS); scene.add(props); console.log('props', JSON.stringify(props.userData.counts));
-  const signs = buildSigns(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), CUTS); scene.add(signs); props.userData.night.push(...signs.userData.night); console.log('signs', JSON.stringify(signs.userData.counts));
+  const signs = buildSigns(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i) || SIGN.tctx.done.has(i), CUTS); scene.add(signs); props.userData.night.push(...signs.userData.night); console.log('signs', JSON.stringify(signs.userData.counts));
+  { const s2 = buildSigns2(SIGN.tctx, SIGN.plans, SIGN.by, data.onRoad, coarse); scene.add(s2); props.userData.night.push(...s2.userData.night); console.log('signs2', JSON.stringify(s2.userData.counts)); }
   // balconies are part of the face-based facades now (facade.js)
   const furn = buildStreet(data); scene.add(furn); console.log('street', JSON.stringify(furn.userData.counts));
   const park = buildParking(data); scene.add(park); props.userData.night.push(...park.userData.night); console.log('parking', JSON.stringify(park.userData.counts));

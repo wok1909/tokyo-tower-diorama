@@ -31,8 +31,9 @@ export function faceLayout(P) {
 // ---- stage 4: one floor grid per building. Every face of a building takes its floor lines from the same grid
 // (ground line g, ground-floor height GF, storey height fh), so floors line up round corners, across setbacks
 // and on slopes; a face only decides which of those floors it shows.
-export function buildingGrid(T, mode, g, faces) {
-  const GF = T !== 0 && mode !== 'apato' ? (mode ? 3.2 : 4.0) : 0;
+export function buildingGrid(T, mode, g, faces, shop = false) {
+  // shop: the map has a ground-floor tenant here, so even a house or small apartment block gets a shop floor
+  const GF = T !== 0 && mode !== 'apato' ? (mode ? 3.2 : 4.0) : shop ? 3.0 : 0;
   const top = T === 0 ? 0.5 : 0.9, fhT = mode ? 3.0 : T === 1 || T === 4 ? 3.8 : 3.0, y0 = g + GF;
   // the storey height is the one (near the type's usual height) that wastes the least wall: roofs of the main
   // volumes and of the setbacks should all sit just above a floor line, and upper volumes should start on one

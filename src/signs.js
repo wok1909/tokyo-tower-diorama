@@ -126,7 +126,7 @@ export function buildSigns(data, skip, cuts) {
         }
       }
       // rooftop billboard on mid-rise buildings along the bigger roads
-      if (road === 'main' && H > 9 && H < 32 && L > 7 && r(11) < 0.16) {
+      if (false && road === 'main' && H > 9 && H < 32 && L > 7 && r(11) < 0.16) {   // rooftop billboards: none in the street survey of this area
         const [x, n] = at(L / 2, -1.2);
         q.setFromAxisAngle(Y, rot); M.compose(V.set(x, g0 + H + 0.6, -n), q, S.set(1, 1, 1)); bill.push(M.clone());
         const t = Math.floor(r(12) * 4); billT.push((t % 2) / 2, 1 - (Math.floor(t / 2) + 1) / 2, 0.5, 0.5);
