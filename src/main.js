@@ -15,7 +15,7 @@ import { offload } from './work.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
-const FLOOR_ZONE = [-760, -340, 0, 360];   // stage 4 pilot: 麻布台·飯倉 (x0, x1, n0, n1); null = whole map
+const FLOOR_ZONE = null;   // stage 4 everywhere (set [x0, x1, n0, n1] to limit it to a pilot area)
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
 import { MapControls } from './controls.js';
