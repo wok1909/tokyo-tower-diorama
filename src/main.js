@@ -562,6 +562,32 @@ uniform vec3 uZen, uHor, uSunW;
         wmask = m2.x * m2.y * inside; frame = 0.0; glassK = type > 3.5 ? 0.92 : 0.8;
         wlo = op.xy; whi = op.zw;
       }
+      // ---- colour split within one building (survey: almost no Tokyo building is a single colour).
+      // Pilot zone only for now: 大門通り–浜松町.
+      if (type > 0.5 && type < 3.5 && vWPos.x > 400.0 && vWPos.x < 900.0 && vWPos.z > -150.0 && vWPos.z < 250.0) {
+        vec3 wall0 = max(diffuseColor.rgb, vec3(0.05));
+        float sA = hh(vec3(seed, 21.0, 3.0)), sB = hh(vec3(seed, 22.0, 5.0)), sC = hh(vec3(seed, 23.0, 7.0));
+        float lum = dot(wall0, vec3(0.3, 0.59, 0.11));
+        vec3 acc = sB < 0.3 ? wall0 * 0.68 : sB < 0.5 ? wall0 * 1.14 + 0.06 : sB < 0.68 ? vec3(0.42, 0.31, 0.26) : sB < 0.84 ? vec3(0.30, 0.31, 0.33) : vec3(0.76, 0.71, 0.62);
+        float dl = dot(acc, vec3(0.3, 0.59, 0.11)) - lum;
+        if (abs(dl) < 0.09) acc *= lum > 0.45 ? 0.74 : 1.35;                 // keep it readable against the wall
+        bool gridF = vFace.y > 0.5;
+        float bmS = gridF ? mod(floor((vFace2.w + 0.5) / 100.0), 10.0) : 0.0;
+        if (!balc && bmS < 0.5 && sA < 0.55) {
+          // spandrel bands (horizontal) or pier strips (vertical) in the second colour
+          bool hz = sA < 0.3;
+          float inX = bandAA(f.x, wlo.x, whi.x, aa.x), inY = bandAA(f.y, wlo.y, whi.y, aa.y);
+          float m = hz ? 1.0 - inY : 1.0 - inX, avg = hz ? 1.0 - (whi.y - wlo.y) : 1.0 - (whi.x - wlo.x);
+          float rowsM = gridF ? step(0.0, cell.y) * step(cell.y, vFace.w) * step(0.0, cell.x) * step(cell.x, vFace.z) : step(2.6, v) * step(v, H - 1.2);
+          base = mix(base, base * (acc / wall0), mix(m, avg, far) * rowsM);
+        }
+        if (sC < 0.6) {
+          // ground floor in another finish: dark granite, a darker shade of the wall, brown tile or pale stone
+          float gfM = gridF ? 1.0 - smoothstep(vFace2.x - 0.03, vFace2.x + 0.03, vWPos.y) : 1.0 - smoothstep(3.25, 3.31, v);
+          vec3 pod = sC < 0.2 ? vec3(0.27, 0.27, 0.28) : sC < 0.4 ? wall0 * 0.62 : sC < 0.5 ? vec3(0.36, 0.27, 0.23) : vec3(0.74, 0.72, 0.68);
+          base = mix(base, base * (pod / wall0), gfM);
+        }
+      }
       // windows recessed: darker head of the opening
       float head = 1.0 - 0.35 * smoothstep(0.75, 0.9, f.y) * (1.0 - far);
       // ---- glazing seen as a pane, not a paint colour (Namsan-style):
@@ -592,6 +618,7 @@ uniform vec3 uZen, uHor, uSunW;
       // ground floor: shopfronts and awnings (not for houses)
       float gcode = floor(vFace2.w + 0.5), gtC = mod(floor(gcode / 1000.0), 10.0);
       bool legacyGF = vFace.y < 0.5 || gtC > 8.5;
+      float noBand = step(6.5, gtC) * step(gtC, 8.5); if (noBand > 0.5) gtC = gtC < 7.5 ? 1.0 : 3.0;   // signs v2 buildings: the fascia boxes carry the signs
       if (!legacyGF) {
         // stage 4 ground floor: per bay, on the face's own ground line -- shopfront, entrance, lobby glazing, shutter, piloti parking
         float gfH = mod(gcode, 100.0) / 10.0, entB = floor(gcode / 10000.0) - 1.0;
@@ -628,9 +655,9 @@ uniform vec3 uZen, uHor, uSunW;
             vec3 inner = mix(vec3(0.10, 0.12, 0.13), vec3(0.24, 0.21, 0.17), hc) * (0.75 + 0.5 * smoothstep(oT, 0.3, yM));
             float mull = 1.0 - smoothstep(0.0, 0.012 + ax, abs(fx - 0.5)) * step(2.6, bw) * (1.0 - farG);
             gc = mix(gc, inner * mull, riser); gm = mx * my;
-            ge = vec3(1.0, 0.84, 0.62) * riser * (0.25 + 0.5 * hc) * step(0.25, hc);
+            ge = vec3(1.0, 0.84, 0.62) * riser * (0.25 + 0.5 * hc) * step(0.25, hc) * (0.78 + 0.22 * step(0.5, fract(fx * 2.0 + hc * 3.0))) * mull;
             // sign band above the glass, in the shop's colour
-            float sg = smoothstep(oT + 0.12 - ay, oT + 0.12 + ay, yM) * (1.0 - smoothstep(gfH - 0.16 - ay, gfH - 0.16 + ay, yM)) * mx * step(0.3, hb);
+            float sg = smoothstep(oT + 0.12 - ay, oT + 0.12 + ay, yM) * (1.0 - smoothstep(gfH - 0.16 - ay, gfH - 0.16 + ay, yM)) * mx * step(0.3, hb) * (1.0 - noBand);
             vec3 sc = hc < 0.2 ? vec3(0.16, 0.33, 0.26) : hc < 0.4 ? vec3(0.6, 0.17, 0.14) : hc < 0.6 ? vec3(0.17, 0.26, 0.45) : hc < 0.8 ? vec3(0.86, 0.83, 0.76) : vec3(0.16, 0.16, 0.17);
             diffuseColor.rgb = mix(diffuseColor.rgb, sc, sg);
           } else if (kind < 3.5 && kind > 2.5) {
@@ -653,7 +680,7 @@ uniform vec3 uZen, uHor, uSunW;
             ge = vec3(1.0, 0.9, 0.75) * 0.4;
           }
           diffuseColor.rgb = mix(diffuseColor.rgb, gc, gm);
-          wEm += ge * gm * uNight * 0.4;
+          wEm += ge * gm * uNight * 0.4 * mix(0.22, 1.0, smoothstep(0.15, 0.95, yM / max(oT, 0.5))) * (0.75 + 0.25 * hc);   // lit from the ceiling, falling off towards the floor
         }
       }
       float shop = step(0.5, type) * step(0.35, hh(vec3(seed, face, 2.0)));
@@ -1861,7 +1888,7 @@ async function boot() {
       if (front) front.ent = gt === 4 ? 0 : Math.floor(front.lay.cols / 2);
       // real tenants (OpenStreetMap) and fill-ins take their bays; a face with a shop is a shopfront
       const plan = planBuilding(tctx, bi, L, front);
-      if (plan) { plans.push(plan); for (const P of L) if (P.shops && P.shops.length) P.gt = 1; }
+      if (plan) { plans.push(plan); for (const P of L) { if (P.shops && P.shops.length) P.gt = 1; P.nb = 1; } }
     }
   }
   {
@@ -1882,7 +1909,7 @@ async function boot() {
       if (!hit) continue;
       if (!hit.vc && col) { const cy = y - hit.y0; if (cy > 1.5 || hit.y1 - hit.y0 < 4) hit.vc = [col.getX(i), col.getY(i), col.getZ(i)]; }
       const L = hit.lay;
-      fa.set([L.s0, L.W, L.cols, L.rows], i * 4); fb.set([L.base, L.fh, L.corner, Math.round(L.GF * 10) + (hit.bal === 'apato' ? 200 : hit.bal ? 100 : 0) + (L.grid ? hit.gt * 1000 + (hit.ent + 1) * 10000 : 9000)], i * 4);   // GF x10 | balcony mode | ground-floor type (9 = old style) | entrance bay + 1
+      fa.set([L.s0, L.W, L.cols, L.rows], i * 4); fb.set([L.base, L.fh, L.corner, Math.round(L.GF * 10) + (hit.bal === 'apato' ? 200 : hit.bal ? 100 : 0) + (L.grid ? (hit.nb && hit.gt === 1 ? 7 : hit.nb && hit.gt === 3 ? 8 : hit.gt) * 1000 + (hit.ent + 1) * 10000 : 9000)], i * 4);   // GF x10 | balcony mode | ground-floor type (9 = old style) | entrance bay + 1
     }
     B.geo.setAttribute('aFace', new THREE.BufferAttribute(fa, 4)); B.geo.setAttribute('aFace2', new THREE.BufferAttribute(fb, 4));
     const zd = new Float32Array(B.detail.attributes.position.count * 4);
@@ -1933,9 +1960,9 @@ async function boot() {
   const lamps = buildLamps(O.lampPoints(data), [...tower.lamps.map(([x, y, z]) => { const c = Math.cos(S.TOWER_ROT), s = Math.sin(S.TOWER_ROT); const X = x * c + z * s, Z = -x * s + z * c; return [X, y + towerBase, -Z]; }), ...B.tops, ...lm.userData.tops]);
   scene.add(lamps.mesh, lamps.pole, lamps.red, lamps.pools);
   const poles = buildPoles(data, (x, n) => data.siteBlock(x, n)); scene.add(poles); console.log('poles', poles.userData.count);
-  const props = buildProps(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), CUTS); scene.add(props); console.log('props', JSON.stringify(props.userData.counts));
+  const props = buildProps(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), CUTS, (i) => SIGN.tctx.done.has(i)); scene.add(props); console.log('props', JSON.stringify(props.userData.counts));
   const signs = buildSigns(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i) || SIGN.tctx.done.has(i), CUTS); scene.add(signs); props.userData.night.push(...signs.userData.night); console.log('signs', JSON.stringify(signs.userData.counts));
-  { const s2 = buildSigns2(SIGN.tctx, SIGN.plans, SIGN.by, data.onRoad, coarse); scene.add(s2); props.userData.night.push(...s2.userData.night); console.log('signs2', JSON.stringify(s2.userData.counts)); }
+  { const s2 = buildSigns2(SIGN.tctx, SIGN.plans, SIGN.by, data.onRoad, coarse); SIGN.miss = s2.userData.miss; scene.add(s2); props.userData.night.push(...s2.userData.night); console.log('signs2', JSON.stringify(s2.userData.counts)); }
   // balconies are part of the face-based facades now (facade.js)
   const furn = buildStreet(data); scene.add(furn); console.log('street', JSON.stringify(furn.userData.counts));
   const park = buildParking(data); scene.add(park); props.userData.night.push(...park.userData.night); console.log('parking', JSON.stringify(park.userData.counts));

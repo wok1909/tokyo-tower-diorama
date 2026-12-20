@@ -101,6 +101,7 @@ export function planBuilding(ctx, bi, L, front) {
     // nearest free run of bays
     let best = null;
     for (let i = 0; i < Lq.cols; i++) { if (P._used[i]) continue; let j = i; while (j + 1 < Lq.cols && !P._used[j + 1] && j + 1 - i < want) j++; const d = Math.abs((i + j) / 2 - c); if (!best || d < best[2] - 1e-6 || (Math.abs(d - best[2]) < 1e-6 && j - i > best[1] - best[0])) best = [i, j, d]; }
+    if (!best && t.real && P._used.every((u) => u) && !P.shops.length && P.ent >= 0) { P.ent = -1; best = [Math.min(c, Lq.cols - 1), Math.min(c, Lq.cols - 1), 0]; }
     if (!best) continue;
     for (let i = best[0]; i <= best[1]; i++) P._used[i] = 1;
     P.shops.push({ b0: best[0], b1: best[1], s0: a + best[0] * cw, s1: a + (best[1] + 1) * cw, t });
@@ -142,10 +143,10 @@ function drawV(g, w, h, text, bg, fg) {
   g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(0, 0, w, 3); g.fillRect(0, h - 3, w, 3);
   g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
   if (!isCJK(text)) {   // latin: run the word up the panel
-    let sz = w * 0.56; g.font = `bold ${Math.round(sz)}px ${JP}`; const tw = g.measureText(text).width;
+    let sz = w * 0.66; g.font = `bold ${Math.round(sz)}px ${JP}`; const tw = g.measureText(text).width;
     g.save(); g.translate(w / 2, h / 2); g.rotate(Math.PI / 2); if (tw > h * 0.88) g.scale((h * 0.88) / tw, 1); g.fillText(text, 0, sz * 0.04); g.restore(); return;
   }
-  const ch = [...text], sz = Math.min(w * 0.7, (h * 0.9) / ch.length);
+  const ch = [...text], sz = Math.min(w * 0.84, (h * 0.92) / ch.length);
   g.font = `bold ${Math.round(sz)}px ${JP}`;
   const y0 = h / 2 - (sz * ch.length) / 2;
   ch.forEach((c, i) => g.fillText(c === 'ー' ? '｜' : c, w / 2, y0 + sz * (i + 0.5)));
@@ -173,17 +174,27 @@ export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
   const put = (list, P, s, y, out, sx, sy, sz, extra) => { q.setFromAxisAngle(Y, Math.atan2(P.nx, P.nz)); M.compose(at(P, s, y, out), q, S.set(sx, sy, sz)); list.push(extra === undefined ? M.clone() : [M.clone(), extra]); };
   const paged = (lists, pg) => (lists[pg] = lists[pg] || []);
   const scheme = (cat, seed) => { const a = SCHEME[cat] || SCHEME[5]; return a[Math.floor(h1(seed) * a.length * 0.999) % a.length]; };
-  const cnt = { fascia: 0, sode: 0, film: 0, plate: 0, stand: 0, real: 0 };
+  const cnt = { fascia: 0, sode: 0, film: 0, plate: 0, stand: 0, real: 0 }, miss = [];
   for (const plan of plans) {
     if (!plan || !plan.front) continue;
     const bi = plan.bi, faces = facesBy.get(bi) || [], r = (o) => h1(bi * 5.13 + o);
     // ---- ground floor: fascia box over the shop's bays, stand sign, noren, lantern
     for (const P of faces) {
       if (!P.shops) continue;
-      const Lq = P.lay, D = (P.type === 4 ? 0.22 : 0.3) + 0.2, f0 = Lq.base - Lq.GF, yb = Lq.base - 0.72, hh = 0.62;
+      const Lq = P.lay, D = (P.type === 4 ? 0.22 : 0.3) + 0.2, f0 = Lq.base - Lq.GF, yb0 = Lq.base - 0.72, hh = 0.62;
       P.shops.forEach((sh, si) => {
-        const t = sh.t, w = sh.s1 - sh.s0 - 0.16, sm = (sh.s0 + sh.s1) / 2, sc = scheme(t.cat, bi * 1.7 + si * 3.1 + t.name.length);
-        if (!planeRectCovered(P, sh.s0 + 0.1, sh.s1 - 0.1, yb, yb + hh, 0.1)) return;
+        const t = sh.t, sc = scheme(t.cat, bi * 1.7 + si * 3.1 + t.name.length);
+        // the part of the span where the wall really is (LOD2 walls are not always full rectangles)
+        let fitS = null, yb = yb0; const W0 = sh.s1 - sh.s0 - 0.2;
+        for (const yc of [yb0, yb0 - 0.45, Lq.base + 0.12]) { yb = yc;
+        for (const kf of [1, 0.8, 0.6, 0.45, 0.3]) { if (W0 * kf < 1.1 && kf < 1) break; for (const o of [0, -1, 1]) { const c = (sh.s0 + sh.s1) / 2 + o * W0 * (1 - kf) / 2; if (planeRectCovered(P, c - W0 * kf / 2, c + W0 * kf / 2, yb, yb + hh, 0.1)) { fitS = [c - W0 * kf / 2, c + W0 * kf / 2]; break; } } if (fitS) break; }
+          if (fitS) break; }
+        if (!fitS && t.real) {   // last resort: the nearest 1.8 m of real wall anywhere along this face
+          const c0 = (sh.s0 + sh.s1) / 2, cand = []; for (let c = Lq.s0 + 1; c <= Lq.s0 + Lq.W - 1; c += 0.5) cand.push(c); cand.sort((u, v) => Math.abs(u - c0) - Math.abs(v - c0));
+          out: for (const yc of [yb0, yb0 - 0.45, Lq.base + 0.12]) for (const c of cand) if (planeRectCovered(P, c - 0.9, c + 0.9, yc, yc + hh, 0.1)) { fitS = [c - 0.9, c + 0.9]; yb = yc; break out; }
+        }
+        if (!fitS) { if (t.real) miss.push([t.name, 'cover']); return; }
+        const w = fitS[1] - fitS[0] + 0.04, sm = (fitS[0] + fitS[1]) / 2;
         put(L.board, P, sm, yb + hh / 2, D + 0.05, w, hh, 0.1); L.boardC.push(sc[0]);
         const label = shortH(t.name), tile = FA.get(label + sc[0] + sc[1], (g, cw, ch) => drawH(g, cw, ch, label, sc[0], sc[1]));
         const tw = Math.min(w - 0.1, hh * 4);
@@ -222,7 +233,7 @@ export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
     if (ups.length && Lf.rows >= 2) {
       const bal = F.bal, wallOut = bal ? 1.05 : (F.type === 4 ? 0.22 : 0.3) + 0.04;
       const foot = Lf.GF > 0 ? Lf.base - Lf.GF : (F.gTop ?? F.y0), y0 = Math.max(Lf.base + 0.15, foot + 3.6), yLim = Math.min(F.y1 - Lf.fh, Lf.base + Lf.rows * Lf.fh - Lf.fh * 0.5);
-      const ph = 1.5, n = Math.min(ups.length, Math.floor((yLim - y0) / ph));
+      const ph = 1.7, n = Math.min(ups.length, Math.floor((yLim - y0) / ph));
       const end = r(1) < 0.5, s = end ? Lf.s0 + Lf.corner * 0.5 : Lf.s0 + Lf.W - Lf.corner * 0.5;
       if (n >= 1 && planeRectCovered(F, s - 0.1, s + 0.1, y0, y0 + n * ph, 0.1)) {
         for (let i = 0; i < n; i++) {
@@ -237,9 +248,9 @@ export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
       if (!bal && F.type !== 4 && Lf.cols >= 2) {
         const [ox0, oy0, ox1, oy1] = opening(F.type, false), a = Lf.s0 + Lf.corner, cw = (Lf.W - 2 * Lf.corner) / Lf.cols;
         ups.forEach((t, i) => {
-          const row = t.floor >= 2 ? t.floor - 2 : i; if (row >= Lf.rows - 0 || h1(bi * 1.1 + i * 4.7) > 0.55) return;
-          const opts = FILM[t.cat]; if (!opts) return;
-          const word = [...opts[Math.floor(h1(bi * 0.7 + i) * opts.length)]]; if (word.length > Lf.cols) return;
+          const row = t.floor >= 2 ? t.floor - 2 : i; if (row >= Lf.rows - 0 || h1(bi * 1.1 + i * 4.7) > 0.85) return;
+          const opts = FILM[t.cat], own = t.real && isCJK(t.name) ? [...shortV(t.name)] : null;
+          let word = own && own.length >= 2 && own.length <= Math.min(5, Lf.cols) ? own : opts ? [...opts[Math.floor(h1(bi * 0.7 + i) * opts.length)]] : null; if (!word || word.length > Lf.cols) return;
           const b0 = Math.floor((Lf.cols - word.length) * h1(bi * 3.3 + i)), sz = Math.min(cw * (ox1 - ox0), Lf.fh * (oy1 - oy0)) * 0.6, yc = Lf.base + row * Lf.fh + ((oy0 + oy1) / 2) * Lf.fh;
           const fc = ['#ffffff', '#ffffff', '#d8312a', '#f2c230', '#2a66b8'][Math.floor(h1(bi * 9.1 + i) * 5)];
           word.forEach((c, j) => { const sm = a + (b0 + j + (ox0 + ox1) / 2) * cw; if (!planeRectCovered(F, sm - sz / 2, sm + sz / 2, yc - sz / 2, yc + sz / 2, 0.06)) return; const ct = CA.get(c, (g, w2, h2) => { g.clearRect(0, 0, w2, h2); g.font = `bold ${Math.round(h2 * 0.8)}px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.fillText(c, w2 / 2, h2 * 0.54, w2 * 0.94); }); put(L.film, F, sm, yc, 0.035, sz, sz, 1, ct); L.filmC.push(fc); cnt.film++; });
@@ -263,7 +274,7 @@ export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
   fT.forEach((tex, pg) => { const m = lit(tex, 0.06); inst(new THREE.PlaneGeometry(1, 1), m, L.fas[pg] || [], { tiles: true, cast: false }); night.push([m, 0.75, 0.06]); });
   sT.forEach((tex, pg) => {
     const m = lit(tex, 0.08);
-    inst(new THREE.BoxGeometry(0.14, 1, 0.6).translate(0, 0.5, 0), [m, m, frame, frame, frame, frame], L.sode[pg] || [], { tiles: true });
+    inst(new THREE.BoxGeometry(0.14, 1, 0.78).translate(0, 0.5, 0), [m, m, frame, frame, frame, frame], L.sode[pg] || [], { tiles: true });
     inst(new THREE.BoxGeometry(0.42, 1.26, 0.3).translate(0, 0.63, 0), [frame, frame, frame, frame, m, m], L.stand[pg] || [], { tiles: true });
     night.push([m, 0.85, 0.08]);
   });
@@ -275,6 +286,6 @@ export function buildSigns2(ctx, plans, facesBy, onRoad, small) {
     inst(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.9 }), L.noren, { colors: L.norenC, cast: false });
   }
   if (L.lamp.length) { const m = new THREE.MeshStandardMaterial({ color: '#c8281e', roughness: 0.7, emissive: '#ff5a2a', emissiveIntensity: 0.05 }); inst(new THREE.CylinderGeometry(0.15, 0.15, 0.42, 10).translate(0, 0, 0), m, L.lamp, { cast: false }); night.push([m, 1.4, 0.05]); }
-  grp.userData = { night, counts: { ...cnt, fasciaPages: fT.length, sodePages: sT.length } };
+  grp.userData = { night, miss, counts: { ...cnt, miss: miss.length, fasciaPages: fT.length, sodePages: sT.length } };
   return grp;
 }

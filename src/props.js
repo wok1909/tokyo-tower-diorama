@@ -68,7 +68,7 @@ function aFrameGeo() {
   return mergeGeometries([a, b]);
 }
 
-export function buildProps(data, skip, cuts) {
+export function buildProps(data, skip, cuts, noShop = () => false) {
   const grp = new THREE.Group(), night = [];
   const lists = { vend: [], vendF: [], bin: [], bike: [], pot: [], bush: [], board: [], shut: [], shutBox: [], awn: [], lan: [], ac: [] };
   const colors = { vend: [], bike: [], pot: [], awn: [], bush: [] };
@@ -94,7 +94,7 @@ export function buildProps(data, skip, cuts) {
       for (const d of [2.5, 4.5, 7]) if (data.onRoad(mx + ox * d, mn + on * d, 0.5, 12)) { street = true; break; }
       if (!street) continue;
       const id = bi * 31 + j, r = (o) => h1(id * 1.7 + o);
-      const shopish = (kind === 1 || kind === 2 || kind === 4) && H < 40 && r(1) < (kind === 1 ? 0.62 : 0.42);
+      const shopish = (kind === 1 || kind === 2 || kind === 4) && H < 40 && r(1) < (kind === 1 ? 0.62 : 0.42) && !noShop(bi);
       const house = kind === 0;
       const at = (s, out) => [a[0] + tx * s + ox * out, a[1] + tn * s + on * out];
       const ok = (x, n) => !data.onRoad(x, n, -0.7, 12) && !nearCut(x, n);
