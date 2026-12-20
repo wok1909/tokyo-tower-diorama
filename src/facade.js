@@ -28,6 +28,43 @@ export function faceLayout(P) {
   const cols = W - 2 * corner >= 1.6 ? Math.max(1, Math.round((W - 2 * corner) / tgt)) : 0;
   return { s0: P.s0, W, cols, rows, base, fh: rows ? U / rows : 3, corner, GF, top };
 }
+// ---- stage 4: one floor grid per building. Every face of a building takes its floor lines from the same grid
+// (ground line g, ground-floor height GF, storey height fh), so floors line up round corners, across setbacks
+// and on slopes; a face only decides which of those floors it shows.
+export function buildingGrid(T, mode, g, faces) {
+  const GF = T !== 0 && mode !== 'apato' ? (mode ? 3.2 : 4.0) : 0;
+  const top = T === 0 ? 0.5 : 0.9, fhT = mode ? 3.0 : T === 1 || T === 4 ? 3.8 : 3.0, y0 = g + GF;
+  // the storey height is the one (near the type's usual height) that wastes the least wall: roofs of the main
+  // volumes and of the setbacks should all sit just above a floor line, and upper volumes should start on one
+  let best = fhT, bc = Infinity;
+  for (let fh = fhT * 0.85; fh <= fhT * 1.22; fh += 0.02) {
+    let c = 0;
+    for (const P of faces) {
+      const w = P.s1 - P.s0, a0 = Math.max(P.y0, y0), k0 = Math.ceil((a0 - y0) / fh - 0.08), lo = y0 + k0 * fh, av = P.y1 - 0.35 - lo;
+      if (av < fh * 0.97) { c += w * Math.min(P.y1 - P.y0, fh); continue; }               // not even one storey fits
+      c += w * (av - Math.floor(av / fh + 0.03) * fh) + w * Math.max(0, lo - a0);
+    }
+    c *= 1 + 0.6 * Math.abs(fh - fhT) / fhT;
+    if (c < bc) { bc = c; best = fh; }
+  }
+  return { g, GF, fh: best, y0, top };
+}
+export function faceLayoutB(P, G) {
+  const T = P.type, W = P.s1 - P.s0, bal = P.bal;
+  const foot = P.gTop !== undefined && P.gTop > P.y0 - 0.15 ? Math.max(P.y0, P.gTop + 0.15) : P.y0;
+  // first floor line that is above the ground here; on the downhill side of a sloping lot that is below the
+  // building's own ground floor (k0 < 0): the storeys exposed there are windowed too, on the same grid
+  const k0 = foot >= G.g - 1.2 ? Math.max(0, Math.ceil((foot - G.y0) / G.fh - 0.08)) : Math.ceil((foot - G.y0) / G.fh - 0.08);
+  const base = G.y0 + k0 * G.fh;
+  const rows = Math.max(0, Math.floor((P.y1 - 0.35 - base) / G.fh + 0.03));
+  // ground-floor band: only where this face really stands on the ground, between its own ground line and the first floor line
+  let GF = 0;
+  if (k0 === 0 && G.GF > 0 && P.y0 < G.g + 1.5 && G.y0 - foot >= 2.3) GF = Math.min(G.y0 - foot, G.GF + 0.8);
+  const corner = T === 4 ? 0.15 : Math.min(0.6, Math.max(0.25, W * 0.06));
+  const tgt = bal === 'apato' ? 2.6 : bal ? 3.5 : TARGET[T] || 3;
+  const cols = W - 2 * corner >= 1.6 ? Math.max(1, Math.round((W - 2 * corner) / tgt)) : 0;
+  return { s0: P.s0, W, cols, rows, base, fh: G.fh, corner, GF, top: G.top, grid: true };
+}
 // opening inside a bay (fractions): [x0, y0, x1, y1]; balcony faces open as tall doors
 export function opening(T, bal) {
   if (bal === 'apato') return [0.3, 0.02, 0.62, 0.7];
@@ -166,6 +203,12 @@ export class Facades {
     if (P.y1 - yTop > 0.1) box(a, b, yTop, P.y1, 0, D, wall);
     box(L.s0, L.s0 + L.W, P.y1 - 0.1, P.y1 + 0.06, 0, D + 0.08, sill);
     if (L.GF > 0) { box(a, b, L.base - 0.75, L.base, 0, D + 0.18, wall); box(a, b, L.base - 0.8, L.base - 0.72, 0, D + 0.22, sill); }
+    // ground floor in relief (stage 4): piers on the bay lines, a canopy over the entrance bay
+    if (L.grid && L.GF > 0 && P.gt > 0) {
+      const f0 = L.base - L.GF;
+      for (let k = 0; k <= L.cols; k++) { const c = a + k * cw; box(Math.max(L.s0, c - 0.22), Math.min(L.s0 + L.W, c + 0.22), f0, L.base - 0.75, 0, D + 0.02, wall); }
+      if (P.ent >= 0) { const c0 = a + P.ent * cw, yc = f0 + Math.min(L.GF - 0.8, 2.45); box(c0 + 0.1, c0 + cw - 0.1, yc, yc + 0.14, 0, 0.95, '#d8d6cf'); box(c0 + 0.16, c0 + 0.22, f0, yc, 0.02, 0.1, fr); box(c0 + cw - 0.22, c0 + cw - 0.16, f0, yc, 0.02, 0.1, fr); }
+    }
     const res = {};
     for (const k of Object.keys(out)) res[k] = [new Float32Array(out[k][0]), new Float32Array(out[k][1])];
     return res;

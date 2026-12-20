@@ -7,7 +7,7 @@ import { buildBalconies } from './balcony.js';
 import { buildStreet } from './street.js';
 import { buildParking } from './parking.js';
 import { WindowModules } from './windows.js';
-import { faceLayout, Facades } from './facade.js';
+import { faceLayout, faceLayoutB, buildingGrid, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
 import * as GR from './grade.js';
 import { lotField, lotArgs, lotTex, LOT_GLSL } from './ground.js';
@@ -15,6 +15,7 @@ import { offload } from './work.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
+const FLOOR_ZONE = [-760, -340, 0, 360];   // stage 4 pilot: 麻布台·飯倉 (x0, x1, n0, n1); null = whole map
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
 import { MapControls } from './controls.js';
@@ -519,7 +520,7 @@ uniform vec3 uZen, uHor, uSunW;
         cell = vec2(lx, ly); f = fract(cell); id = floor(cell);
         aa = fwidth(cell) * 1.2; far = clamp(max(aa.x, aa.y) * 1.6 - 0.3, 0.0, 1.0);
         float inside = step(0.0, lx) * step(lx, vFace.z) * step(0.0, ly) * step(ly, vFace.w);
-        float bm = floor(vFace2.w / 100.0 + 0.01);
+        float bm = mod(floor((vFace2.w + 0.5) / 100.0), 10.0);
         vec4 op = bm > 1.5 ? vec4(0.3, 0.02, 0.62, 0.7) : bm > 0.5 ? vec4(0.12, 0.03, 0.88, 0.8) : type < 0.5 ? vec4(0.25, 0.27, 0.75, 0.75) : type < 1.5 ? vec4(0.06, 0.28, 0.94, 0.88) : type > 3.5 ? vec4(0.03, 0.12, 0.97, 0.96) : vec4(0.2, 0.25, 0.8, 0.78);
         vec2 m2 = smoothstep(op.xy - aa, op.xy + aa, f) * (1.0 - smoothstep(op.zw - aa, op.zw + aa, f));
         wmask = m2.x * m2.y * inside; frame = 0.0; glassK = type > 3.5 ? 0.92 : 0.8;
@@ -553,8 +554,74 @@ uniform vec3 uZen, uHor, uSunW;
       // parapet coping
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.12 + 0.04, bandAA(v, H - 0.7, H + 1.0, 0.05));
       // ground floor: shopfronts and awnings (not for houses)
+      float gcode = floor(vFace2.w + 0.5), gtC = mod(floor(gcode / 1000.0), 10.0);
+      bool legacyGF = vFace.y < 0.5 || gtC > 8.5;
+      if (!legacyGF) {
+        // stage 4 ground floor: per bay, on the face's own ground line -- shopfront, entrance, lobby glazing, shutter, piloti parking
+        float gfH = mod(gcode, 100.0) / 10.0, entB = floor(gcode / 10000.0) - 1.0;
+        float Wd = max(0.5, vFace.y - 2.0 * vFace2.z), lx = (dot(vWPos.xz, t) - vFace.x - vFace2.z) / Wd * vFace.z;
+        float gy = (vWPos.y - (vFace2.x - gfH)) / max(gfH, 0.1);
+        if (gfH > 0.5 && gy > 0.0 && gy < 1.0 && lx > 0.0 && lx < vFace.z) {
+          float bay = floor(lx), fx = lx - bay, bw = Wd / vFace.z, yM = gy * gfH;
+          float ax = fwidth(lx) * 1.2, ay = fwidth(yM) * 1.2, farG = clamp(ay * 6.0 - 0.3, 0.0, 1.0);
+          float hb = hh(vec3(bay, seed, face + 3.0)), hc = hh(vec3(bay, seed, face + 7.0));
+          float kind = gtC;                                                  // 0 wall, 1 shop, 2 lobby, 3 shutter, 4 piloti
+          if (abs(bay - entB) < 0.5) kind = 5.0;                             // the building entrance
+          else if (gtC > 2.5 && gtC < 3.5) kind = hb < 0.55 ? 3.0 : 1.0;
+          else if (gtC > 1.5 && gtC < 2.5) kind = hb < 0.6 ? 6.0 : 0.0;      // lobby glazing or plain wall
+          else if (gtC > 0.5 && gtC < 1.5 && hb < 0.14) kind = 3.0;          // the odd closed shop
+          float pw = clamp(0.22 / bw, 0.03, 0.2), oT = gfH - 0.8;            // pier half-width, head of the opening (m)
+          float mx = smoothstep(pw - ax, pw + ax, fx) * (1.0 - smoothstep(1.0 - pw - ax, 1.0 - pw + ax, fx));
+          float my = 1.0 - smoothstep(oT - ay, oT + ay, yM);
+          vec3 gc = diffuseColor.rgb; float gm = 0.0; vec3 ge = vec3(0.0);
+          if (kind < 0.5) {
+            // side and back walls: plinth course, a high window or a service door in some bays
+            gc *= 1.0 - 0.12 * (1.0 - smoothstep(0.45 - ay, 0.45 + ay, yM));
+            diffuseColor.rgb = gc;
+            if (hb < 0.1) {
+              gc = vec3(0.36, 0.35, 0.33) * (0.9 + 0.2 * hc);
+              gm = smoothstep(0.32 - ax, 0.32 + ax, fx) * (1.0 - smoothstep(0.68 - ax, 0.68 + ax, fx)) * (1.0 - smoothstep(2.05 - ay, 2.05 + ay, yM)) * step(1.6, bw);
+            } else if (hb < 0.6) {
+              float wT = min(oT, 2.5);
+              gc = vec3(0.13, 0.16, 0.18) * (0.85 + 0.3 * hc);
+              gm = smoothstep(0.2 - ax, 0.2 + ax, fx) * (1.0 - smoothstep(0.8 - ax, 0.8 + ax, fx)) * smoothstep(1.3 - ay, 1.3 + ay, yM) * (1.0 - smoothstep(wT - ay, wT + ay, yM));
+              ge = vec3(1.0, 0.86, 0.66) * 0.5 * step(0.35, hc);
+            }
+          } else if (kind < 1.5) {
+            float riser = smoothstep(0.35 - ay, 0.35 + ay, yM);
+            vec3 inner = mix(vec3(0.10, 0.12, 0.13), vec3(0.24, 0.21, 0.17), hc) * (0.75 + 0.5 * smoothstep(oT, 0.3, yM));
+            float mull = 1.0 - smoothstep(0.0, 0.012 + ax, abs(fx - 0.5)) * step(2.6, bw) * (1.0 - farG);
+            gc = mix(gc, inner * mull, riser); gm = mx * my;
+            ge = vec3(1.0, 0.84, 0.62) * riser * (0.25 + 0.5 * hc) * step(0.25, hc);
+            // sign band above the glass, in the shop's colour
+            float sg = smoothstep(oT + 0.12 - ay, oT + 0.12 + ay, yM) * (1.0 - smoothstep(gfH - 0.16 - ay, gfH - 0.16 + ay, yM)) * mx * step(0.3, hb);
+            vec3 sc = hc < 0.2 ? vec3(0.16, 0.33, 0.26) : hc < 0.4 ? vec3(0.6, 0.17, 0.14) : hc < 0.6 ? vec3(0.17, 0.26, 0.45) : hc < 0.8 ? vec3(0.86, 0.83, 0.76) : vec3(0.16, 0.16, 0.17);
+            diffuseColor.rgb = mix(diffuseColor.rgb, sc, sg);
+          } else if (kind < 3.5 && kind > 2.5) {
+            float rib = 0.5 + 0.5 * cos(yM * 78.5);
+            gc = vec3(0.66, 0.67, 0.66) * (0.9 + 0.1 * hc) * (1.0 - 0.16 * rib * (1.0 - farG)) * (0.82 + 0.18 * smoothstep(0.0, 0.5, yM));
+            gm = mx * my;
+          } else if (kind < 4.5 && kind > 3.5) {
+            gc = mix(vec3(0.16, 0.165, 0.17), vec3(0.035, 0.04, 0.045), smoothstep(0.0, 1.5, yM));   // open parking under the building
+            gm = mx * my; ge = vec3(1.0, 0.95, 0.85) * 0.05 * smoothstep(oT, oT - 0.6, yM);
+          } else if (kind < 5.5) {
+            float dT = min(oT, 2.4), dx = smoothstep(0.17 - ax, 0.17 + ax, fx) * (1.0 - smoothstep(0.83 - ax, 0.83 + ax, fx));
+            float leaf = 1.0 - (1.0 - smoothstep(0.0, 0.015 + ax, abs(fx - 0.5))) * (1.0 - farG);
+            gc = mix(vec3(0.2, 0.25, 0.27), vec3(0.33, 0.3, 0.25), 0.5) * leaf * (0.8 + 0.4 * smoothstep(dT, 0.2, yM));
+            gm = dx * (1.0 - smoothstep(dT - ay, dT + ay, yM));
+            ge = vec3(1.0, 0.88, 0.7) * 0.75;
+          } else {
+            float sill2 = smoothstep(0.12 - ay, 0.12 + ay, yM);
+            float mull = 1.0 - (1.0 - smoothstep(0.0, 0.012 + ax, abs(fx - 0.5))) * (1.0 - farG);
+            gc = vec3(0.15, 0.19, 0.21) * mull * (0.8 + 0.4 * smoothstep(oT, 0.4, yM)); gm = mx * my * sill2;
+            ge = vec3(1.0, 0.9, 0.75) * 0.4;
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, gc, gm);
+          wEm += ge * gm * uNight * 0.4;
+        }
+      }
       float shop = step(0.5, type) * step(0.35, hh(vec3(seed, face, 2.0)));
-      if (shop > 0.5 && v < 4.2) {
+      if (legacyGF && shop > 0.5 && v < 4.2) {
         float sf = bandAA(v, 0.35, 3.1, 0.04) * bandAA(fract(u / 6.0), 0.06, 0.94, fwidth(u / 6.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.19, 0.21), sf * 0.9);
         float aw = bandAA(v, 3.15, 3.7, 0.04) * step(0.55, hh(vec3(seed, face, 5.0)));
@@ -1715,6 +1782,33 @@ async function boot() {
     { let g = -1e9; const m = Math.ceil((P.s1 - P.s0) / 2); for (let k = 0; k <= m; k++) { const sv = P.s0 + (P.s1 - P.s0) * k / m, x = -P.nz * sv + P.nx * (P.off + 0.6), z = P.nx * sv + P.nz * (P.off + 0.6); g = Math.max(g, W.height(x, -z)); } P.gTop = g; }
     P.lay = faceLayout(P); P.pilot = true;
   }
+  // ---- stage 4: one floor grid per building + ground-floor types (FLOOR_ZONE = pilot area; null = whole map)
+  {
+    const by = new Map();
+    for (const P of fplanes) {
+      if (FLOOR_ZONE) { const sm = (P.s0 + P.s1) / 2, x = -P.nz * sm + P.nx * P.off, n = -(P.nx * sm + P.nz * P.off); if (x < FLOOR_ZONE[0] || x > FLOOR_ZONE[1] || n < FLOOR_ZONE[2] || n > FLOOR_ZONE[3]) continue; }
+      if (!by.has(P.bi)) by.set(P.bi, []); by.get(P.bi).push(P);
+    }
+    for (const [bi, L] of by) {
+      let ref = L[0], ra = -1; for (const P of L) { const ar = (P.s1 - P.s0) * (P.y1 - P.y0); if (ar > ra) { ra = ar; ref = P; } }
+      const T = ref.type, mode = resid.get(bi), G = buildingGrid(T, mode, ref.g0, L);
+      let front = null;
+      for (const P of L) {
+        const oldLay = P.lay; P.lay = faceLayoutB(P, G); P.gt = 0; P.ent = -1;
+        // rooftop structures and odd slivers that fit no storey of the grid keep their own layout
+        if (!P.lay.rows && oldLay.rows) { P.lay = oldLay; }
+        if (QS.has('shot')) (window.__fl = window.__fl || []).push([bi, P.type, +P.y0.toFixed(1), +P.y1.toFixed(1), +(P.gTop ?? -99).toFixed(1), +P.g0.toFixed(1), +ref.y1.toFixed(1), oldLay.rows, +oldLay.fh.toFixed(2), P.lay.rows, +P.lay.fh.toFixed(2), +P.lay.base.toFixed(1), +P.lay.GF.toFixed(1), +(P.s1 - P.s0).toFixed(0)]);
+        if (P.lay.GF <= 0 || !P.lay.cols) continue;
+        const sm = (P.s0 + P.s1) / 2;
+        for (const d of [2.5, 5, 8]) { const x = -P.nz * sm + P.nx * (P.off + d), z = P.nx * sm + P.nz * (P.off + d); if (data.onRoad(x, -z, 0.5, 12)) { P.street = true; break; } }
+        if (P.street && (!front || P.s1 - P.s0 > front.s1 - front.s0)) front = P;
+      }
+      const r = hh1(bi * 9.7 + 1.3);
+      const gt = mode === 'bal' ? (r < 0.45 ? 4 : r < 0.8 ? 2 : 1) : T === 1 || T === 4 ? (r < 0.5 ? 2 : 1) : T === 2 ? (r < 0.6 ? 1 : 3) : 1;
+      for (const P of L) if (P.street && P.lay.GF > 0) P.gt = gt;
+      if (front) front.ent = gt === 4 ? 0 : Math.floor(front.lay.cols / 2);
+    }
+  }
   {
     const pos = B.geo.attributes.position, nrm = B.geo.attributes.normal, col = B.geo.attributes.color, N = pos.count;
     const fa = new Float32Array(N * 4), fb = new Float32Array(N * 4);
@@ -1733,7 +1827,7 @@ async function boot() {
       if (!hit) continue;
       if (!hit.vc && col) { const cy = y - hit.y0; if (cy > 1.5 || hit.y1 - hit.y0 < 4) hit.vc = [col.getX(i), col.getY(i), col.getZ(i)]; }
       const L = hit.lay;
-      fa.set([L.s0, L.W, L.cols, L.rows], i * 4); fb.set([L.base, L.fh, L.corner, L.GF + (hit.bal === 'apato' ? 200 : hit.bal ? 100 : 0)], i * 4);
+      fa.set([L.s0, L.W, L.cols, L.rows], i * 4); fb.set([L.base, L.fh, L.corner, Math.round(L.GF * 10) + (hit.bal === 'apato' ? 200 : hit.bal ? 100 : 0) + (L.grid ? hit.gt * 1000 + (hit.ent + 1) * 10000 : 9000)], i * 4);   // GF x10 | balcony mode | ground-floor type (9 = old style) | entrance bay + 1
     }
     B.geo.setAttribute('aFace', new THREE.BufferAttribute(fa, 4)); B.geo.setAttribute('aFace2', new THREE.BufferAttribute(fb, 4));
     const zd = new Float32Array(B.detail.attributes.position.count * 4);
@@ -1758,7 +1852,7 @@ async function boot() {
   progress('나무 심는 중');
   await tick();
   streetSeason();
-  window.__data = data;
+  window.__data = data; window.__fp = fplanes;
   const trees = buildTrees(O.buildTreeList(data, mask));
   scene.add(trees.grp);
   let site = S.buildSite(data, mask, state.season); scene.add(site);
