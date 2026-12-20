@@ -17,6 +17,7 @@ export const GN = 800;                     // cells per side (2.5 m)
 const CELL = (2 * HALF) / GN, NV = GN + 1;
 const idx = (i, j) => j * NV + i;
 const toI = (x) => (x + HALF) / CELL, toJ = (n) => (n + HALF) / CELL;
+const cell = (x, n) => idx(Math.min(GN, Math.max(0, Math.round(toI(x)))), Math.min(GN, Math.max(0, Math.round(toJ(n)))));
 const xOf = (i) => i * CELL - HALF, nOf = (j) => j * CELL - HALF;
 
 function sampler(A) {
@@ -117,7 +118,7 @@ export function gradeTerrain(G, meta, zone, blocked) {
       const [x0, n0] = p[i], [x1, n1] = p[(i + 1) % p.length], L = Math.hypot(x1 - x0, n1 - n0); if (L < 2.5) continue;
       const ox = (n1 - n0) / L, on = -(x1 - x0) / L;
       let hsum = 0, cnt = 0;
-      for (let t = 0.15; t < 0.9; t += 0.2) for (const o of [3, 5]) { const x = x0 + (x1 - x0) * t + ox * o, n = n0 + (n1 - n0) * t + on * o, k = idx(Math.round(toI(x)), Math.round(toJ(n))); if (PR[k] >= 2) { hsum += T[k]; cnt++; break; } }
+      for (let t = 0.15; t < 0.9; t += 0.2) for (const o of [3, 5]) { const x = x0 + (x1 - x0) * t + ox * o, n = n0 + (n1 - n0) * t + on * o, k = cell(x, n); if (PR[k] >= 2) { hsum += T[k]; cnt++; break; } }
       if (cnt >= 2 && L * cnt > best) { best = L * cnt; front = hsum / cnt; }
     }
     const pad = front !== null && Math.abs(front - med) < 2.6 ? front + 0.12 : med;
@@ -141,7 +142,7 @@ export function gradeTerrain(G, meta, zone, blocked) {
     const L = Math.hypot(bx - ax, bn - an), m = Math.max(1, Math.round(L / 2.5)), S = [];
     for (let s = 0; s < m; s++) {
       const t = (s + 0.5) / m, x = ax + (bx - ax) * t, n = an + (bn - an) * t;
-      const xo = x + ox * (off1 + 1.6), no = n + on * (off1 + 1.6), k = idx(Math.round(toI(xo)), Math.round(toJ(no)));
+      const xo = x + ox * (off1 + 1.6), no = n + on * (off1 + 1.6), k = cell(xo, no);
       // another street, building or apron owns the ground beyond: no wall (the gap simply slopes)
       WC.call++; if (PR[k] >= 1 || (blocked && (blocked(xo, no) || blocked(x, n)))) { WC.pr++; S.push(null); continue; }
       const yo = h0(xo, no);
@@ -153,7 +154,7 @@ export function gradeTerrain(G, meta, zone, blocked) {
       let e = s; while (e + 1 < m && S[e + 1]) e++;
       if (e - s >= 2) for (let q = s; q <= e; q++) {
         const { x, n, yo } = S[q];
-        for (const o of [off1 + 0.6, off1 + 1.8]) put(idx(Math.round(toI(x + ox * o)), Math.round(toJ(n + on * o))), yo, 1, 0.05);
+        for (const o of [off1 + 0.6, off1 + 1.8]) put(cell(x + ox * o, n + on * o), yo, 1, 0.05);
         walls.push({ x: x + ox * (off0 + off1) / 2, n: n + on * (off0 + off1) / 2, ang: Math.atan2(bn - an, bx - ax), len: L / m + 0.04, th: off1 - off0, y0: Math.min(yIn, yo) - 0.6, y1: Math.max(yIn, yo) + (yIn > yo ? 0.15 : 0.05), down: yIn > yo, kind });
       }
       s = e + 1;
@@ -168,7 +169,7 @@ export function gradeTerrain(G, meta, zone, blocked) {
         const [ax, an] = R.P[k], [bx, bn] = R.P[k + 1], L = Math.hypot(bx - ax, bn - an);
         if (L < 0.5 || !Z((ax + bx) / 2, (an + bn) / 2)) { S.push(null); continue; }
         const ox = ((bn - an) / L) * sd, on = (-(bx - ax) / L) * sd, x = (ax + bx) / 2, n = (an + bn) / 2, yIn = (R.H[k] + R.H[k + 1]) / 2;
-        const xo = x + ox * (rf + th + 1.6), no = n + on * (rf + th + 1.6), kk = idx(Math.round(toI(xo)), Math.round(toJ(no)));
+        const xo = x + ox * (rf + th + 1.6), no = n + on * (rf + th + 1.6), kk = cell(xo, no);
         WC.call++;
         if (PR[kk] >= 1 || (blocked && blocked(xo, no))) { WC.pr++; S.push(null); continue; }
         const yo = h0(xo, no);
@@ -180,7 +181,7 @@ export function gradeTerrain(G, meta, zone, blocked) {
         let e = s0; while (e + 1 < S.length && S[e + 1]) e++;
         if (e - s0 >= 2) for (let q = s0; q <= e; q++) {
           const { x, n, ox, on, yIn, yo, L, ang } = S[q];
-          for (const o of [rf + th + 0.6, rf + th + 1.8]) put(idx(Math.round(toI(x + ox * o)), Math.round(toJ(n + on * o))), yo, 1, 0.05);
+          for (const o of [rf + th + 0.6, rf + th + 1.8]) put(cell(x + ox * o, n + on * o), yo, 1, 0.05);
           walls.push({ x: x + ox * (rf + th / 2), n: n + on * (rf + th / 2), ang, len: L + 0.05, th, y0: Math.min(yIn, yo) - 0.6, y1: Math.max(yIn, yo) + (yIn > yo ? 0.9 : 0.05), down: yIn > yo, kind: 1 });
         }
         s0 = e + 1;

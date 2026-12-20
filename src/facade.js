@@ -18,7 +18,8 @@ export function faceLayout(P) {
   const ground = P.y0 < P.g0 + 1.5;
   const GF = ground && T !== 0 && !(bal === 'apato') ? (bal ? 3.2 : 4.0) : 0;
   const top = T === 0 ? 0.5 : 0.9;
-  const foot = ground && P.gTop !== undefined ? Math.max(P.y0, Math.min(P.gTop + 0.15, P.y1 - 3)) : P.y0;
+  // a face whose foot is (mostly) below the ground starts above it; if less than a storey is left it stays blank
+  const foot = P.gTop !== undefined && P.gTop > P.y0 - 0.15 ? Math.max(P.y0, P.gTop + 0.15) : P.y0;
   const base = foot + GF, U = P.y1 - top - base;
   const corner = T === 4 ? 0.15 : Math.min(0.6, Math.max(0.25, W * 0.06));
   const fhT = bal ? 3.0 : T === 1 || T === 4 ? 3.8 : 3.0;

@@ -1612,7 +1612,7 @@ async function boot() {
       if (street && !data.onRoad(x1, n1, -0.3, 12)) P.bal = m;
     }
     // highest ground along the foot of the face: no window or shop band may start below it
-    if (P.y0 < P.g0 + 1.5) { let g = -1e9; const m = Math.ceil((P.s1 - P.s0) / 2); for (let k = 0; k <= m; k++) { const sv = P.s0 + (P.s1 - P.s0) * k / m, x = -P.nz * sv + P.nx * (P.off + 0.6), z = P.nx * sv + P.nz * (P.off + 0.6); g = Math.max(g, W.height(x, -z)); } P.gTop = g; }
+    { let g = -1e9; const m = Math.ceil((P.s1 - P.s0) / 2); for (let k = 0; k <= m; k++) { const sv = P.s0 + (P.s1 - P.s0) * k / m, x = -P.nz * sv + P.nx * (P.off + 0.6), z = P.nx * sv + P.nz * (P.off + 0.6); g = Math.max(g, W.height(x, -z)); } P.gTop = g; }
     P.lay = faceLayout(P); P.pilot = true;
   }
   {
