@@ -1127,6 +1127,7 @@ export function roadField(edges, nodes, adj, N) {
   // carriageways that merely run side by side (divided roads, parallel service lanes)
   // the corner radius follows the narrower street: a 4 m alley gets a tight kerb return, an avenue a wide one
   // (a fixed radius bulged small junctions into round blobs)
+  // (on the far side the box stops short of the gutter, so the kerb line runs through unbroken)
   // jm: the junction box (overlap of the arms around the node) for the darker junction asphalt; with the through
   // street now one chain the second-nearest distance no longer covers its far half
   const jz = new Float32Array(N * N), jk = new Float32Array(N * N), jm = new Uint8Array(N * N);
@@ -1154,7 +1155,7 @@ export function roadField(edges, nodes, adj, N) {
     out[k * 4] = Math.max(0, Math.min(255, Math.round(128 + d * 16)));
     out[k * 4 + 1] = Math.max(0, Math.min(255, Math.round(128 + b * 16)));   // distance to the next street (islands, medians)
     out[k * 4 + 2] = Math.max(0, Math.min(255, Math.round(sw[k] * 20)));
-    out[k * 4 + 3] = (b < 0.4 || (jm[k] && d < 0.4)) && jz[k] > 0.5 ? 255 : 0;
+    out[k * 4 + 3] = (b < 0.4 || (jm[k] && d < -0.6)) && jz[k] > 0.5 ? 255 : 0;
   }
   return out;
 }
