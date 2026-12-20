@@ -10,6 +10,7 @@ import { WindowModules } from './windows.js';
 import { faceLayout, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
 import * as GR from './grade.js';
+import { buildLotTex, LOT_GLSL } from './ground.js';
 import { tileize, tileLOD, tileStats, mergeStatic } from './tiles.js';
 // stage 1 grading applies to the whole map
 const GRADE_ZONE = null;
@@ -605,7 +606,7 @@ function patchFoliage(mat, crown) {
         nn = mat3(instanceMatrix) * nn;
       #endif
       vWN = normalize(nn);`);
-    sh.fragmentShader = 'uniform float uSnow; varying float vLY; varying vec3 vWN;\n' + (crown ? `varying float vAO; varying vec3 vObj;
+    sh.fragmentShader = 'uniform float uSnow, uRT; varying float vLY; varying vec3 vWN;\n' + (crown ? `varying float vAO; varying vec3 vObj;
 float lh(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float lnoise(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(lh(i), lh(i + vec3(1,0,0)), f.x), mix(lh(i + vec3(0,1,0)), lh(i + vec3(1,1,0)), f.x), f.y),
@@ -740,7 +741,7 @@ function buildHeightField(roots) {
 }
 
 // ---------------------------------------------------------------- streets painted from a distance field (Namsan-style)
-const ROADU = { uRoad: { value: null }, uAsph: { value: new THREE.Color('#55585d') }, uSide: { value: new THREE.Color('#c2bcb1') }, uSnow: { value: 0 } };
+const ROADU = { uRT: { value: 1 / 2048 }, uOpen: { value: null }, uYard: { value: new THREE.Color() }, uWood: { value: new THREE.Color() }, uLot: { value: null }, uPath: { value: new THREE.Color('#d9cdb4') }, uRoad: { value: null }, uAsph: { value: new THREE.Color('#55585d') }, uSide: { value: new THREE.Color('#c2bcb1') }, uSnow: { value: 0 } };
 const STREET_GLSL = `
   {
     vec2 P = vec2(vGP.x, -vGP.z);
@@ -753,7 +754,7 @@ const STREET_GLSL = `
       float aa = clamp(px * 0.75, 0.015, 1.2);
       float detail = 1.0 - smoothstep(0.08, 0.45, px), close = 1.0 - smoothstep(0.03, 0.14, px);
       // street direction from the field gradient (quantised so pavers stay straight along a street)
-      float t1 = 1.0 / 2048.0;
+      float t1 = uRT;
       vec2 g = vec2(texture2D(uRoad, ruv + vec2(t1, 0.0)).r - texture2D(uRoad, ruv - vec2(t1, 0.0)).r, texture2D(uRoad, ruv + vec2(0.0, t1)).r - texture2D(uRoad, ruv - vec2(0.0, t1)).r);
       float ang = floor(atan(g.y, g.x + 1e-6) / 0.0981748 + 0.5) * 0.0981748;
       vec2 nrm = vec2(cos(ang), sin(ang)), tng = vec2(-nrm.y, nrm.x);
@@ -841,11 +842,20 @@ function buildTerrain(tex) {
     Object.assign(sh.uniforms, ROADU);
     sh.vertexShader = 'varying vec3 vGP;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vGP = position;');
     sh.fragmentShader = `varying vec3 vGP;
-uniform sampler2D uRoad; uniform vec3 uAsph, uSide; uniform float uSnow;
+uniform sampler2D uRoad, uLot, uOpen; uniform vec3 uAsph, uSide, uPath, uYard, uWood; uniform float uSnow, uRT;
 float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(gh(i), gh(i + vec2(1, 0)), f.x), mix(gh(i + vec2(0, 1)), gh(i + vec2(1, 1)), f.x), f.y); }
 ` + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  {
+    // lawns and shrub patches on unbuilt land: thresholded growth field -> clean outline at any zoom
+    vec2 ouv = (vec2(vGP.x, -vGP.z) + 1000.0) / 2000.0;
+    vec4 O = texture2D(uOpen, ouv);
+    float of = (O.r * 255.0 - 128.0) / 255.0, ow = max(fwidth(O.r) * 1.2, 0.012);
+    float lawn = smoothstep(0.1 - ow, 0.1 + ow, of) * step(0.5, O.a);
+    vec3 lc = mix(uYard, uWood, O.g) * (0.9 + 0.2 * gn(vGP.xz * 0.21 + 7.0));
+    diffuseColor.rgb = mix(diffuseColor.rgb, lc, lawn * 0.92);
+  }
   {
     vec2 q = vGP.xz;
     float gr = gn(q * 1.7) * 0.5 + gn(q * 4.3) * 0.3 + gn(q * 11.0) * 0.2;
@@ -859,6 +869,7 @@ float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.1, 1.04, 0.8), green * smoothstep(0.58, 0.82, hp) * 0.55);
     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.82, 0.92, 0.8), green * smoothstep(0.42, 0.18, hp) * 0.45);
   }
+  ${LOT_GLSL}
   ${STREET_GLSL}`);
   };
   const grp = new THREE.Group(), tl = [];
@@ -1331,6 +1342,8 @@ function streetSeason() {
   ROADU.uAsph.value.set(['#55585d', '#53565b', '#56585c', '#4d5056'][state.season]);
   ROADU.uSide.value.set(['#c2bcb1', '#bfb9ae', '#c0b8ab', '#d9dcdf'][state.season]);
   ROADU.uSnow.value = state.season === 3 ? 1 : 0;
+  ROADU.uPath.value.set(['#d9cdb4', '#d6c9ae', '#d4c3a4', '#f1f3f5'][state.season]);
+  ROADU.uYard.value.set(O.groundColor('yard', state.season)); ROADU.uWood.value.set(O.groundColor('forest', state.season));
 }
 function applySeason() {
   streetSeason();
@@ -1656,6 +1669,7 @@ async function boot() {
   data.pads = graded.pads;
   progress('지면 그리는 중');
   await tick();
+  ROADU.uOpen.value = O.buildOpenTex(data, mask); streetSeason();
   const terrain = buildTerrain(O.paintGround(data, state.season, TEX, renderer, mask));
   const drop = buildDropShadow();
   scene.add(terrain, buildPlinth(), drop, GR.buildWalls(graded.walls));
@@ -1734,7 +1748,9 @@ async function boot() {
   progress('나무 심는 중');
   await tick();
   streetSeason();
-  { const t0 = performance.now(); ROADU.uRoad.value = RD.buildRoadTex(G); console.log('road field', Math.round(performance.now() - t0), 'ms'); }
+  { const far = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1, THREE.RGBAFormat); far.needsUpdate = true; ROADU.uLot.value = far; }
+  buildLotTex(data).then((t) => { ROADU.uLot.value = t; window.__lot = true; invalidate(); });
+  { const t0 = performance.now(); ROADU.uRoad.value = RD.buildRoadTex(G, coarse ? 2048 : 4096); ROADU.uRT.value = 1 / (coarse ? 2048 : 4096); console.log('road field', Math.round(performance.now() - t0), 'ms'); }
   const trees = buildTrees(O.buildTreeList(data, mask));
   scene.add(trees.grp);
   let site = S.buildSite(data, mask, state.season); scene.add(site);

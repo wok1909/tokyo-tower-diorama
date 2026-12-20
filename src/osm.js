@@ -191,26 +191,7 @@ export function paintGround(d, season, T, renderer, mask) {
     for (const fp of allFeet(d)) { ag.beginPath(); fp.forEach(([x, n], i) => { const px = (x + W.HALF) * sa, py = (W.HALF - n) * sa; i ? ag.lineTo(px, py) : ag.moveTo(px, py); }); ag.closePath(); ag.fill(); }
     g.save(); g.filter = `blur(${Math.max(2, Math.round(2.2 * s))}px)`; g.drawImage(ao, 0, 0, T, T); g.restore();
   }
-  // unbuilt open land: lawns and shrub patches, strongest on slopes (Tokyo's hillsides are mostly wooded)
-  if (mask) {
-    const M = 1024, oc = W.makeCanvas(M, M), octx = oc.getContext('2d'), im = octx.createImageData(M, M);
-    const vn = valueNoise(377), gc = new THREE.Color(C('yard')), dc = new THREE.Color(C('forest'));
-    for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
-      const wx = (x + 0.5) / M * 2000 - W.HALF, wn = W.HALF - (y + 0.5) / M * 2000;
-      if (classAt(mask, wx, wn) !== 0 || heroW(d, wx, wn) > 0.99) continue;
-      const sl = openSlope(wx, wn);
-      const nz = vn(wx / 35 + 9, wn / 35) * 0.65 + vn(wx / 9, wn / 9) * 0.35;
-      const a = Math.max(0, Math.min(1, (nz - 0.55 + sl * 1.6) * 3));
-      if (a <= 0) continue;
-      const k = (y * M + x) * 4, t = sl > 0.18 ? 0.6 : 0.15;
-      im.data[k] = 255 * (gc.r + (dc.r - gc.r) * t); im.data[k + 1] = 255 * (gc.g + (dc.g - gc.g) * t); im.data[k + 2] = 255 * (gc.b + (dc.b - gc.b) * t);
-      im.data[k + 3] = 235 * a;
-    }
-    // linear -> sRGB-ish for canvas
-    for (let i = 0; i < im.data.length; i += 4) for (let j = 0; j < 3; j++) im.data[i + j] = 255 * Math.pow(im.data[i + j] / 255, 1 / 2.2);
-    octx.putImageData(im, 0, 0);
-    g.save(); g.imageSmoothingQuality = 'high'; g.drawImage(oc, 0, 0, T, T); g.restore();
-  }
+  // (unbuilt open land -- lawns and shrub patches -- is drawn by the terrain shader from buildOpenTex: sharp at any zoom)
   if (d.sitePaint) d.sitePaint(g, s, season);
   // macro mottling: multi-octave value noise, luminance (soft-light) + a faint green/ochre tint
   {
@@ -238,6 +219,24 @@ export function paintGround(d, season, T, renderer, mask) {
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return tex;
 }
+// Unbuilt open land: where lawns / shrub patches grow (strongest on slopes -- Tokyo's hillsides are mostly
+// wooded). R = growth field (the shader thresholds it, so the outline stays sharp), G = how wooded.
+export function buildOpenTex(d, mask) {
+  const M = 1024, out = new Uint8Array(M * M * 4), vn = valueNoise(377);
+  for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) {
+    const wx = (i + 0.5) / M * 2000 - W.HALF, wn = (j + 0.5) / M * 2000 - W.HALF;
+    if (classAt(mask, wx, wn) !== 0 || heroW(d, wx, wn) > 0.99) continue;
+    const sl = openSlope(wx, wn);
+    const nz = vn(wx / 35 + 9, wn / 35) * 0.65 + vn(wx / 9, wn / 9) * 0.35;
+    const k = (j * M + i) * 4;
+    out[k] = Math.max(0, Math.min(255, Math.round(128 + (nz - 0.55 + sl * 1.6) * 255)));
+    out[k + 1] = sl > 0.18 ? 153 : 38; out[k + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(out, M, M, THREE.RGBAFormat);
+  tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.colorSpace = THREE.NoColorSpace; tex.needsUpdate = true;
+  return tex;
+}
+export const groundColor = (k, season) => G[k][season];
 // ortho photo helpers: hero-zone weight (1 inside, 0 outside) and vegetation test
 export function heroW(d, x, n) {
   if (!d.ortho) return 0;
