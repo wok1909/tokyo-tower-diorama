@@ -3,7 +3,7 @@
 // Landmark positions are approximations of real coordinates; the street fabric is procedural.
 
 export const HALF = 1000;           // scene spans [-HALF, HALF] in x and n
-export const VEX = 1.6;             // vertical exaggeration of terrain only
+export const VEX = 1.0;             // real relief (the old 1.6x exaggeration made every slope and DEM bump worse)
 export const TOWER = { x: 0, n: 0 };
 
 // ---------- deterministic noise ----------
@@ -128,6 +128,9 @@ export function setDEM(dem) {
   HC = new Float32Array(v.length);
   for (let i = 0; i < v.length; i++) HC[i] = v[i] * 0.1 * VEX;
 }
+// graded ground (grade.js) replaces the survey grid: same bilinear lookup, finer cells
+let RAW = null;
+export function setGraded(grid, n) { RAW = { HC, HN, HS }; HC = grid; HN = n; HS = HN / (2 * HALF); }
 export const height = (x, n) => {
   if (!HC) return heightRaw(x, n) * VEX;
   let u = (x + HALF) * HS, v = (n + HALF) * HS;

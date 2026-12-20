@@ -9,6 +9,10 @@ import { buildParking } from './parking.js';
 import { WindowModules } from './windows.js';
 import { faceLayout, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
+import * as GR from './grade.js';
+// stage-1 pilot: 麻布台 · 飯倉 (the steep west side). null = whole map
+const GRADE_ZONE = QS_ALL() ? null : (x, n) => x > -760 && x < -260 && n > -120 && n < 820;
+function QS_ALL() { return new URLSearchParams(location.search).has('gradeall'); }
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
 import { MapControls } from './controls.js';
@@ -1571,17 +1575,21 @@ async function boot() {
   W.setRiver(data.river);
   if (data.dem) W.setDEM(data.dem); else W.buildHeightCache();
   const mask = O.buildMask(data);
+  // stage 1: grade the ground for streets and building pads before anything is placed on it
+  const graded = GR.gradeTerrain(RD.decodeGraph(data.graph), data.plateau, GRADE_ZONE, data.siteBlock);
+  W.setGraded(graded.grid, graded.N);
+  data.pads = graded.pads;
   progress('지면 그리는 중');
   await tick();
   const terrain = buildTerrain(O.paintGround(data, state.season, TEX, renderer, mask));
   const drop = buildDropShadow();
-  scene.add(terrain, buildPlinth(), drop);
+  scene.add(terrain, buildPlinth(), drop, GR.buildWalls(graded.walls));
   progress('건물 세우는 중');
   await tick();
   progress('PLATEAU 건물 받는 중');
   const G = RD.decodeGraph(data.graph);
   data.G = G; data.onRoad = RD.makeRoadTest(G, data.crossings);
-  const B = O.buildPlateau(data.plateau, await loadBin('bldg.b64.txt'), data.onRoad);
+  const B = O.buildPlateau(data.plateau, await loadBin('bldg.b64.txt'), data.onRoad, data.pads);
   // which facade exists at a given height (setback floors): bi -> wall records
   const planesBy = new Map(); for (const P of B.planes) { if (!planesBy.has(P.bi)) planesBy.set(P.bi, []); planesBy.get(P.bi).push(P); }
   data.planesBy = planesBy;
@@ -1604,6 +1612,8 @@ async function boot() {
       const [x1, n1] = at(sm, 1.3);
       if (street && !data.onRoad(x1, n1, -0.3, 12)) P.bal = m;
     }
+    // highest ground along the foot of the face: no window or shop band may start below it
+    if (P.y0 < P.g0 + 1.5) { let g = -1e9; const m = Math.ceil((P.s1 - P.s0) / 2); for (let k = 0; k <= m; k++) { const sv = P.s0 + (P.s1 - P.s0) * k / m, x = -P.nz * sv + P.nx * (P.off + 0.6), z = P.nx * sv + P.nz * (P.off + 0.6); g = Math.max(g, W.height(x, -z)); } P.gTop = g; }
     P.lay = faceLayout(P); P.pilot = true;
   }
   {

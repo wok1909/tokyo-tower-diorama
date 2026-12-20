@@ -628,7 +628,7 @@ function hull2(P) {
   for (let i = P.length - 1; i >= 0; i--) { const p = P[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
   return lo.slice(0, -1).concat(up.slice(0, -1));
 }
-export function buildPlateau(meta, bin, roadTest) {
+export function buildPlateau(meta, bin, roadTest, pads) {
   // facade planes taken from the real building faces (Namsan-style: decorations live on actual faces, so
   // nothing floats where a LOD2 block slopes or steps back). Per plane: normal (nx,nz), offset, and the
   // vertical triangles in (s, y) with s = dot(xz, t), t = (-nz, nx) -- the same axis the facade shader uses.
@@ -813,6 +813,18 @@ export function buildPlateau(meta, bin, roadTest) {
       cx /= nv; cn /= nv;
       if (!isFinite(g0)) g0 = W.height(cx, cn);
       g0 -= 0.4;
+      // graded pad: the ground floor sits on it; the walls run down to the lowest ground around the footprint
+      let gBot = g0;
+      if (pads && pads.has(bi)) {
+        g0 = pads.get(bi); gBot = g0 - 0.3;
+        const fp = footOf(e);
+        if (fp) for (let i = 0; i < fp.length; i++) {
+          const [x0, n0] = fp[i], [x1, n1] = fp[(i + 1) % fp.length], L = Math.hypot(x1 - x0, n1 - n0); if (L < 0.5) continue;
+          const ox = (n1 - n0) / L, on = -(x1 - x0) / L, m = Math.ceil(L / 2);
+          for (let s = 0; s <= m; s++) gBot = Math.min(gBot, W.height(x0 + (x1 - x0) * s / m + ox * 0.8, n0 + (n1 - n0) * s / m + on * 0.8) - 0.3);
+        }
+      }
+      const yv = (z) => (z < 3 ? gBot : g0 + z / 10);
       const H = hull2(xy), A = Math.abs(polyArea(H));
       cur.inf = [seed, type, g0, h]; cur.ex = [cx, -cn, Math.sqrt(A / Math.PI)];
       const foot0 = footOf(e);
@@ -842,8 +854,8 @@ export function buildPlateau(meta, bin, roadTest) {
       if (stepped) {
         // own prisms instead of the PLATEAU block: full footprint up to the setback, then the stepped floors
         const ns = stepped.length, yTop = g0 + zmax, y1 = yTop - 3.3 * ns;
-        prism(foot0, g0, y1, null, 1);
-        PL = new Map(); for (let i = 0; i < foot0.length; i++) quadPlanes(foot0[i], foot0[(i + 1) % foot0.length], g0, y1);
+        prism(foot0, gBot, y1, null, 1);
+        PL = new Map(); for (let i = 0; i < foot0.length; i++) quadPlanes(foot0[i], foot0[(i + 1) % foot0.length], gBot, y1);
         let prev = foot0, yb = y1;
         for (let st = 0; st < ns; st++) {
           const q = stepped[st], yt = yb + 3.3;
@@ -860,9 +872,9 @@ export function buildPlateau(meta, bin, roadTest) {
       PL = new Map();
       let flatTop = 0;
       for (let k = v0; k < v0 + nv; k += 3) {
-        const a = [V[k * 3] / 10, g0 + V[k * 3 + 2] / 10, -V[k * 3 + 1] / 10];
-        const b = [V[k * 3 + 3] / 10, g0 + V[k * 3 + 5] / 10, -V[k * 3 + 4] / 10];
-        const q = [V[k * 3 + 6] / 10, g0 + V[k * 3 + 8] / 10, -V[k * 3 + 7] / 10];
+        const a = [V[k * 3] / 10, yv(V[k * 3 + 2]), -V[k * 3 + 1] / 10];
+        const b = [V[k * 3 + 3] / 10, yv(V[k * 3 + 5]), -V[k * 3 + 4] / 10];
+        const q = [V[k * 3 + 6] / 10, yv(V[k * 3 + 8]), -V[k * 3 + 7] / 10];
         tri(a, b, q, null); addTri(a, b, q);
         if (Math.min(a[1], b[1], q[1]) > g0 + zmax - 0.6) {
           const ux = b[0] - a[0], uz = b[2] - a[2], wx = q[0] - a[0], wz = q[2] - a[2];
