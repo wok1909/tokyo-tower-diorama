@@ -26,6 +26,12 @@ const SCHEME = {
   8: [['#2a2a2c', '#d9bd7a'], ['#f4f1ea', '#2a2a2c']],
   9: [['#d9dbdc', '#2b2f33'], ['#f1f1ef', '#2b2f33'], ['#2b2f33', '#e8e8e6']],
   10: [['#f6c928', '#1e2f6b'], ['#ffffff', '#c2241c'], ['#1e2f6b', '#ffffff']],
+  11: [['#ffffff', '#d6001c'], ['#d6001c', '#ffffff']],                       // post office
+  12: [['#f4f4f0', '#1a2a5a']],                                                // police
+  13: [['#b3261e', '#ffffff']],                                                // fire station
+  14: [['#ffffff', '#1f5fa8'], ['#ffffff', '#1f8a4c']],                       // hospital
+  15: [['#d6d2c6', '#2e2e2e'], ['#3a3a3c', '#e2ded2']],                       // ward office, library, government
+  16: [['#e9e4d6', '#2e2e2e'], ['#4a3a2a', '#efe6d2']],                       // school
   plate: [['#d6d2c6', '#2e2e2e'], ['#b9bcbd', '#222426'], ['#3a3a3c', '#e2ded2']],
 };
 // stand-ins where the map has no tenant: plain trade words, as on real signs

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLASSU, buildStores, CUTS } from './konbini.js';
 import { buildPoles } from './poles.js';
 import { buildProps } from './props.js';
+import { buildPublic } from './public.js';
 import { buildSigns } from './signs.js';
 import { tenantContext, planBuilding, buildSigns2 } from './signs2.js';
 import { buildBalconies } from './balcony.js';
@@ -1806,7 +1807,7 @@ async function loadData() {
   for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; progress(`OSM 데이터 받는 중 ${(got / 1048576).toFixed(1)}${total ? ' / ' + (total / 1048576).toFixed(1) : ''} MB`); }
   const raw = JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
   const d = O.decode(raw);
-  d.dem = raw.dem; d.plateau = raw.plateau; d.graph = raw.graph; d.crossings = raw.crossings; d.pois = raw.pois || [];
+  d.dem = raw.dem; d.plateau = raw.plateau; d.graph = raw.graph; d.crossings = raw.crossings; d.pois = raw.pois || []; d.public = raw.public || { sub: [], school: [] };
   return d;
 }
 async function loadBin(url) {
@@ -1994,6 +1995,7 @@ async function boot() {
   const poles = buildPoles(data, (x, n) => data.siteBlock(x, n)); scene.add(poles); console.log('poles', poles.userData.count);
   const props = buildProps(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i), CUTS, (i) => SIGN.tctx.done.has(i)); scene.add(props); console.log('props', JSON.stringify(props.userData.counts));
   const signs = buildSigns(data, (i, name) => name === 'ナインアワーズ' || LM_SKIP_N.has(name) || LM_SKIP_I.has(i) || SIGN.tctx.done.has(i), CUTS); scene.add(signs); props.userData.night.push(...signs.userData.night); console.log('signs', JSON.stringify(signs.userData.counts));
+  { const pb = buildPublic(data); scene.add(pb); props.userData.night.push(...pb.userData.night.map((m) => [m, 0.9, 0.1])); console.log('public', JSON.stringify(pb.userData.counts)); }
   { const s2 = buildSigns2(SIGN.tctx, SIGN.plans, SIGN.by, data.onRoad, coarse); SIGN.miss = s2.userData.miss; scene.add(s2); props.userData.night.push(...s2.userData.night); console.log('signs2', JSON.stringify(s2.userData.counts)); }
   // balconies are part of the face-based facades now (facade.js)
   const furn = buildStreet(data); scene.add(furn); console.log('street', JSON.stringify(furn.userData.counts));
