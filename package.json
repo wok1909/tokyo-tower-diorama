@@ -1,0 +1,24 @@
+{
+  "name": "tokyo-tower-diorama",
+  "version": "1.0.0",
+  "description": "Tokyo Tower / Shiba Park 2x2 km 3D web diorama (Three.js, PLATEAU + OSM)",
+  "scripts": {
+    "data": "mkdir -p dist && python3 tools/merge.py",
+    "build": "node build.mjs",
+    "serve": "python3 -m http.server 8765 -d dist",
+    "all": "npm run data && npm run build"
+  },
+  "keywords": [
+    "three.js",
+    "plateau",
+    "openstreetmap",
+    "tokyo"
+  ],
+  "author": "",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0",
+    "three-mesh-bvh": "^0.9.18"
+  },
+  "private": true
+}

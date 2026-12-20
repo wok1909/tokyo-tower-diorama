@@ -1,0 +1,9 @@
+node_modules/
+dist/
+shots/
+__pycache__/
+*.npy
+plateau.bin
+.DS_Store
+shot.mjs
+srv.sh
