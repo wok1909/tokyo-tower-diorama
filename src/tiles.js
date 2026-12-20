@@ -46,7 +46,7 @@ export function tileLOD(mpp, ex, ey, ez, f) {
     const R = reg[k];
     if (!R.o.parent) { reg.splice(k, 1); continue; }           // rebuilt elsewhere (season)
     if (mpp > 0) {
-      const px = (2 * R.r) / mpp, show = px >= 5, far = mpp > 0.75;
+      const px = (2 * R.r) / mpp, show = px >= 5, far = mpp > 0.4;
       R.o.layers.set(far && show ? 0 : 31);
       for (const c of R.kids) c.visible = show && !far;
     } else {
