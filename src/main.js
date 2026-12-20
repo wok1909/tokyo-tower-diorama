@@ -641,7 +641,7 @@ uniform vec3 uZen, uHor, uSunW;
       float onN = step(1.0 - uLit * (office ? 0.55 : 0.42), r) * (office ? step(0.12, r2) : 1.0);
       float on = mix(onN, uLit * (office ? 0.5 : 0.42), far);
       // offices: cool fluorescent / LED with some warm floors; homes: warm, a few cooler
-      vec3 lc = office ? mix(vec3(0.8, 0.9, 1.0), vec3(1.0, 0.85, 0.64), step(0.7, hh(vec3(id.yx, seed)))) : mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.84, 0.64), step(0.7, r2));
+      vec3 lc = office ? mix(vec3(0.95, 0.93, 0.88), vec3(1.0, 0.8, 0.55), step(0.45, hh(vec3(id.yx, seed)))) : mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.84, 0.64), step(0.7, r2));
       // inside a lit window: ceiling lights (brighter top), blinds / curtains on some, per-room brightness
       float inner = mix(0.42, 1.0, smoothstep(0.1, 0.95, f.y));
       float slatAA = 1.0 - clamp(fwidth(cell.y) * 30.0 - 0.15, 0.0, 1.0);
@@ -1352,7 +1352,8 @@ function buildLamps(points, reds) {
 let lampAng = null;
 
 // ---------------------------------------------------------------- time of day
-const BGC = { day: new THREE.Color('#d5e0e3'), dusk: new THREE.Color('#e9c3ac'), night: new THREE.Color('#131823') };
+const BGC = { day: new THREE.Color('#d5e0e3'), dusk: new THREE.Color('#dfc6b8'), night: new THREE.Color('#16263c') };
+const MOON_SKY = new THREE.Color('#6482ba');   // night fill light: blue enough that buildings keep their shape (as in Namsan)
 const _tc = new THREE.Color(), _tc2 = new THREE.Color();
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 let world;
@@ -1366,11 +1367,11 @@ function applyTime() {
   U.uMode.value = state.light === 1 ? 1 : 0;
   const d = new THREE.Vector3();
   if (alt > -4) { d.set(sp.east, Math.max(0.03, sp.up), -sp.north).normalize(); sun.color.set('#ffb27a').lerp(_tc.set('#fff3e2'), sstep(2, 28, alt)); sun.intensity = 3.6 * sstep(-3, 8, alt); }
-  else { d.set(-0.35, 0.75, 0.45).normalize(); sun.color.set('#9fb4d8'); sun.intensity = 0.14 * night; }
+  else { d.set(-0.35, 0.75, 0.45).normalize(); sun.color.set('#a9c0ee'); sun.intensity = 0.5 * night; }
   SUN_DIR.copy(d); fitShadow(true);
-  hemi.color.copy(BGC.night).lerp(_tc.copy(BGC.dusk), dusk).lerp(_tc2.set('#d4e3f1'), day * (1 - dusk * 0.6));
+  hemi.color.copy(MOON_SKY).lerp(_tc.copy(BGC.dusk), dusk).lerp(_tc2.set('#d4e3f1'), day * (1 - dusk * 0.6));
   hemi.groundColor.set('#2a2620').lerp(_tc.set('#8a8170'), day);
-  hemi.intensity = 0.13 + 0.81 * day + 0.25 * dusk;
+  hemi.intensity = 0.13 + 0.3 * night + 0.81 * day + 0.25 * dusk;
   scene.environmentIntensity = 0.02 + 0.2 * day;
   const bg = BGC.night.clone().lerp(BGC.dusk, Math.min(1, dusk * 1.3)).lerp(BGC.day, day * (1 - dusk));
   setBackground(bg, night, dusk);
@@ -1381,8 +1382,8 @@ function applyTime() {
   aerial.uniforms.haze.value.copy(eye ? skyU.uHor.value : hazeMap);
   aerial.uniforms.amount.value = 0.34 * day + 0.18 * dusk + 0.22 * night;
   const du = dusk * (1 - night);
-  grade.uniforms.tint.value.set(1 + 0.06 * du - 0.04 * night, 1 - 0.01 * du - 0.01 * night, 0.985 - 0.08 * du + 0.07 * night);
-  grade.uniforms.sat.value = 1.07 + 0.08 * du - 0.05 * night;
+  grade.uniforms.tint.value.set(1 + 0.04 * du - 0.07 * night, 1 - 0.01 * du - 0.01 * night, 0.985 - 0.06 * du + 0.12 * night);
+  grade.uniforms.sat.value = 1.07 + 0.03 * du - 0.05 * night;
   grade.uniforms.con.value = 1.05 + 0.05 * night;
   if (world && world.drop) world.drop.material.opacity = 0.26 + 0.2 * night;
   document.documentElement.style.setProperty('--sky', '#' + bg.getHexString());
