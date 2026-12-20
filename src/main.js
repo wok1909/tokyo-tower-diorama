@@ -10,9 +10,8 @@ import { WindowModules } from './windows.js';
 import { faceLayout, Facades } from './facade.js';
 import { buildDetailTrees } from './trees2.js';
 import * as GR from './grade.js';
-// stage-1 pilot: 麻布台 · 飯倉 (the steep west side). null = whole map
-const GRADE_ZONE = QS_ALL() ? null : (x, n) => x > -760 && x < -260 && n > -120 && n < 820;
-function QS_ALL() { return new URLSearchParams(location.search).has('gradeall'); }
+// stage 1 grading applies to the whole map
+const GRADE_ZONE = null;
 const hh1 = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 import { SKIP_NAMES as LM_SKIP_N, SKIP_IDX as LM_SKIP_I } from './landmarks.js';
 import { MapControls } from './controls.js';
