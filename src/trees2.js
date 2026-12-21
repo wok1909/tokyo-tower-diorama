@@ -26,8 +26,8 @@ const SP = [
   { trunk: 0.38, cy: 0.68, rx: 0.5, ry: 0.3, limbs: 6, theta: 78, depth: 2, kids: 3, spread: 0.9, lenK: 0.6, cards: 6, card: 0.2, pads: true, r0: 0.04, bark: '#5a4536', tex: 'pine' },
   { trunk: 0.24, cy: 0.6, rx: 0.5, ry: 0.36, limbs: 4, theta: 60, depth: 3, kids: 3, spread: 0.95, lenK: 0.66, cards: 6, card: 0.18, r0: 0.032, bark: '#55504a', tex: 'dogwood' },
   { trunk: 0.26, cy: 0.6, rx: 0.5, ry: 0.38, limbs: 4, theta: 50, depth: 3, kids: 3, spread: 0.9, lenK: 0.7, cards: 6, card: 0.17, r0: 0.034, bark: '#4c463e', tex: 'enju' },
-  { trunk: 0.32, cy: 0.62, rx: 0.5, ry: 0.4, limbs: 5, theta: 42, depth: 2, kids: 3, spread: 0.8, lenK: 0.6, weep: true, cards: 6, card: 0.09, r0: 0.04, bark: '#4e4a40', tex: 'willow' },
-  { trunk: 0.3, cy: 0.6, rx: 0.5, ry: 0.36, limbs: 5, theta: 40, depth: 2, kids: 3, spread: 0.8, lenK: 0.6, weep: true, cards: 6, card: 0.11, r0: 0.04, bark: '#3b302d', tex: 'sakura' },
+  { trunk: 0.32, cy: 0.62, rx: 0.5, ry: 0.4, limbs: 5, theta: 42, depth: 2, kids: 3, spread: 0.8, lenK: 0.6, weep: true, cards: 9, card: 0.1, r0: 0.04, bark: '#4e4a40', tex: 'willow' },
+  { trunk: 0.3, cy: 0.6, rx: 0.5, ry: 0.36, limbs: 5, theta: 40, depth: 2, kids: 3, spread: 0.8, lenK: 0.6, weep: true, cards: 9, card: 0.12, r0: 0.04, bark: '#3b302d', tex: 'sakura' },
 ];
 export const DETAIL_SPECIES = SP.length;
 
@@ -39,11 +39,11 @@ function envF(S, p) {
 }
 
 function skeleton(S, R) {
-  const segs = [], tips = [];
+  const segs = [], tips = [], joints = [];
   const C = V(0, S.cy, 0);
   const rnd = () => V(R() - 0.5, R() - 0.5, R() - 0.5).multiplyScalar(2);
   const perp = (d) => { const a = Math.abs(d.y) < 0.9 ? V(0, 1, 0) : V(1, 0, 0); return a.cross(d).normalize(); };
-  function branch(p, d, L, r, k) {
+  function branch(p, d, L, r, k, rFrom = r) {
     let q = p.clone(); const dir = d.clone();
     const n = k === 0 ? 2 : k === 1 ? 2 : 1;
     for (let i = 0; i < n; i++) {
@@ -55,24 +55,26 @@ function skeleton(S, R) {
       if (k > 0 && envF(S, q2) > 1.02) { dir.lerp(C.clone().sub(q).normalize(), 0.45).normalize(); q2 = q.clone().addScaledVector(dir, L / n * 0.7); }
       if (q2.y < 0.04) q2.y = 0.04;
       const t0 = i / n, t1 = (i + 1) / n;
-      segs.push({ a: q, b: q2, ra: r * (1 - 0.28 * t0), rb: r * (1 - 0.28 * t1), k });
+      segs.push({ a: q, b: q2, ra: i === 0 ? Math.max(r, Math.min(rFrom * 0.82, r * 1.7)) : r * (1 - 0.28 * t0), rb: r * (1 - 0.28 * t1), k });
       q = q2;
     }
     if (k >= S.depth) { tips.push({ p: q, d: dir.clone(), k }); return; }
+    const rEnd = r * 0.72; if (k <= 1) joints.push({ p: q.clone(), r: rEnd * 1.04 });
     const nk = S.kids + (R() < 0.35 ? 1 : 0);
     for (let c = 0; c < nk; c++) {
       const ax = perp(dir).applyAxisAngle(dir, (c / nk) * Math.PI * 2 + R() * 1.2);
       const cd = dir.clone().applyAxisAngle(ax, S.spread * (0.45 + 0.55 * R()));
       if (!S.weep) cd.y += 0.15; cd.normalize();
-      branch(q, cd, L * S.lenK * (0.8 + 0.4 * R()), r * 0.6, k + 1);
+      branch(q, cd, L * S.lenK * (0.8 + 0.4 * R()), r * 0.6, k + 1, rEnd);
     }
-    if (R() < 0.6) branch(q, dir, L * S.lenK * 0.9, r * 0.72, k + 1);
+    if (R() < 0.6) branch(q, dir, L * S.lenK * 0.9, r * 0.72, k + 1, rEnd);
   }
   // trunk
   const top = V((R() - 0.5) * 0.04, S.trunk, (R() - 0.5) * 0.04);
   if (S.leader) {
     // central leader to near the top, laterals ascending, shorter upward (pruned cone)
-    let prev = V(0, 0, 0); const NS = 7;
+    segs.push({ a: V(0, -0.012, 0), b: V(0, 0.03, 0), ra: S.r0 * 1.7, rb: S.r0 * 1.05, k: 0 });
+    let prev = V(0, 0.03, 0); const NS = 7;
     for (let i = 1; i <= NS; i++) { const y = 0.94 * i / NS, q = V((R() - 0.5) * 0.02, y, (R() - 0.5) * 0.02); segs.push({ a: prev, b: q, ra: S.r0 * (1 - 0.8 * (i - 1) / NS), rb: S.r0 * (1 - 0.8 * i / NS), k: 0 }); prev = q; }
     for (let i = 0; i < S.laterals; i++) {
       const y = S.trunk + (0.9 - S.trunk) * (i / (S.laterals - 1)) + (R() - 0.5) * 0.03;
@@ -82,17 +84,22 @@ function skeleton(S, R) {
       branch(V(0, y, 0), d, reach / Math.sin(th) * 0.8, S.r0 * 0.4 * (1 - 0.5 * i / S.laterals), 1);
     }
   } else {
-    segs.push({ a: V(0, 0, 0), b: top, ra: S.r0 * 1.15, rb: S.r0, k: 0 });
+    const m1 = V(top.x * 0.2 + (R() - 0.5) * 0.012, S.trunk * 0.4, top.z * 0.2 + (R() - 0.5) * 0.012);
+    segs.push({ a: V(0, -0.012, 0), b: V(0, 0.022, 0), ra: S.r0 * 1.55, rb: S.r0 * 1.3, k: 0 });      // root flare, in two steps so it reads as a curve
+    segs.push({ a: V(0, 0.022, 0), b: V(0, 0.07, 0), ra: S.r0 * 1.3, rb: S.r0 * 1.14, k: 0 });
+    segs.push({ a: V(0, 0.07, 0), b: m1, ra: S.r0 * 1.14, rb: S.r0 * 1.08, k: 0 });
+    segs.push({ a: m1, b: top, ra: S.r0 * 1.08, rb: S.r0, k: 0 });
+    joints.push({ p: m1.clone(), r: S.r0 * 1.08 }, { p: top.clone(), r: S.r0 * 1.1 });
     for (let i = 0; i < S.limbs; i++) {
       const a = (i / S.limbs) * Math.PI * 2 + R() * 0.8, th = (S.theta + (R() - 0.5) * 18) * Math.PI / 180;
       const d = V(Math.cos(a) * Math.sin(th), Math.cos(th), Math.sin(a) * Math.sin(th));
       const start = top.clone().add(V(0, (R() - 0.3) * 0.06, 0));
       // limb length: roughly to 55% of the way to the envelope along d
       let L = 0.05; while (L < 1 && envF(S, start.clone().addScaledVector(d, L)) < 0.92) L += 0.02;
-      branch(start, d, L * (S.pads ? 0.75 : 0.62), S.r0 * 0.68, 1);
+      branch(start, d, L * (S.pads ? 0.75 : 0.62), S.r0 * 0.68, 1, S.r0);
     }
   }
-  return { segs, tips };
+  return { segs, tips, joints };
 }
 
 function tube(a, b, ra, rb, rad) {
@@ -106,9 +113,10 @@ function tube(a, b, ra, rb, rad) {
 
 function buildGeo(sp, variant) {
   const S = SP[sp], R = rng(1000 + sp * 97 + variant * 13);
-  const { segs, tips } = skeleton(S, R);
+  const { segs, tips, joints } = skeleton(S, R);
   const parts = [];
-  for (const s of segs) { if (s.k >= 3 || (s.k >= 2 && S.depth <= 2)) continue; const rad = s.k === 0 ? 6 : s.k === 1 ? 4 : 3; if (s.ra > 0.0015) parts.push(tube(s.a, s.b, Math.max(s.ra, 0.002), Math.max(s.rb, 0.0015), rad)); }
+  for (const s of segs) { if (s.k >= 3 || (s.k >= 2 && S.depth <= 2)) continue; const rad = s.k === 0 ? 10 : s.k === 1 ? 7 : 5; if (s.ra > 0.0015) parts.push(tube(s.a, s.b, Math.max(s.ra, 0.002), Math.max(s.rb, 0.0015), rad)); }
+  for (const j of joints) { if (j.r < 0.004) continue; const g = new THREE.SphereGeometry(j.r, 8, 5); g.translate(j.p.x, j.p.y, j.p.z); g.deleteAttribute('uv'); parts.push(g); }
   const bark = mergeGeometries(parts);
   // leaf cards
   const pos = [], nrm = [], uv = [], ao = [];
@@ -142,23 +150,27 @@ function buildGeo(sp, variant) {
       }
       continue;
     }
-    for (let i = 0; i < S.cards; i++) {
+    for (let i = 0; i < Math.ceil(S.cards * 0.6); i++) {
       const c = t.p.clone().add(rnd().multiplyScalar(S.card * 0.55)).addScaledVector(t.d, S.card * 0.25);
-      if (envF(S, c) > 1.08) c.lerp(C, 0.15);
+      c.lerp(C, 0.08 + 0.3 * R());   // pulled into the crown, not all on the skin
+      if (envF(S, c) > 1.0) c.lerp(C, 0.15);
       let n = outward(c).add(rnd().multiplyScalar(S.pads ? 0.35 : 0.9)); if (S.pads) n.y += 1.2; n.normalize();
       const sz = S.card * (0.9 + R() * 0.5);
       card(c, n, sz, sz, R() * 6.28, false);
     }
   }
-  // fill the crown shell so the silhouette reads as one mass (Namsan crowns are dense, not tufts on sticks)
-  const NF = S.fill ?? 36;
-  for (let i = 0, tries = 0; i < NF && tries < NF * 40; tries++) {
+  // fill the body of the crown: most of it between a quarter and three quarters of the radius, facing every way,
+  // so it reads as a mass from below and from inside as well as from outside
+  const NF = Math.max(S.fill ?? 0, Math.round((pos.length / 18) * (S.weep ? 1.6 : 1.0)));
+  for (let i = 0, tries = 0; i < NF && tries < NF * 60; tries++) {
     const c = V((R() - 0.5) * 2 * S.rx, S.cy + (R() - 0.5) * 2 * S.ry, (R() - 0.5) * 2 * S.rx);
-    const f = envF(S, c); if (f > 0.98 || f < 0.5 || c.y < S.trunk + 0.04) continue;
+    const f = envF(S, c), lo = S.pads ? 0.45 : 0.2;
+    if (f > 0.9 || f < lo || c.y < S.trunk + 0.03) continue;
+    if (f > 0.75 && R() < 0.6) continue;                       // thin towards the skin: the tip cards are there already
     i++;
-    if (S.weep) { const len = Math.min(c.y - 0.06, 0.14 + R() * 0.28); if (len > 0.05) card(c, V(Math.cos(R() * 6.28), 0, Math.sin(R() * 6.28)), S.card * (0.8 + R() * 0.6), len, 0, true); continue; }
-    let n = outward(c).add(rnd().multiplyScalar(S.pads ? 0.3 : 0.6)); if (S.pads) n.y += 1.2; n.normalize();
-    const sz = S.card * (1.0 + R() * 0.45);
+    if (S.weep) { const len = Math.min(c.y - 0.06, 0.16 + R() * 0.3); if (len > 0.05) card(c, V(Math.cos(R() * 6.28), 0, Math.sin(R() * 6.28)), S.card * (0.9 + R() * 0.7), len, 0, true); continue; }
+    let n = outward(c).multiplyScalar(S.pads ? 0.3 : 0.45 * f).add(rnd().multiplyScalar(S.pads ? 0.3 : 1.0)); if (S.pads) n.y += 1.2; n.normalize();
+    const sz = S.card * (0.95 + R() * 0.45);
     card(c, n, sz, sz, R() * 6.28, false);
   }
   if (S.along) for (const s of segs) {
@@ -249,6 +261,12 @@ export function buildDetailTrees(trees, U, onSwap) {
     const lm = leafMaterial(tex[S.tex], U);
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: tex[S.tex], alphaTest: 0.42, side: THREE.DoubleSide });
     const bm = new THREE.MeshStandardMaterial({ color: S.bark, roughness: 0.95 });
+    bm.onBeforeCompile = (sh) => {
+      sh.vertexShader = 'varying vec3 vBP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vBP = position;');
+      sh.fragmentShader = 'varying vec3 vBP;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+        float ba = atan(vBP.z, vBP.x), bg = 0.5 + 0.5 * sin(ba * 13.0 + sin(vBP.y * 70.0 + ba * 2.0) * 1.6), bh = 0.5 + 0.5 * sin(vBP.y * 31.0 + ba * 3.0);
+        diffuseColor.rgb *= (1.05 + 0.4 * bg) * (0.9 + 0.2 * bh) * mix(0.82, 1.0, smoothstep(0.0, 0.08, vBP.y));`);
+    };
     for (let v = 0; v < VAR; v++) {
       const sub = list.filter((t) => Math.floor(t.seed * 997) % VAR === v);
       if (!sub.length) continue;
