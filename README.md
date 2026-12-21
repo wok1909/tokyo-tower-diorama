@@ -62,7 +62,7 @@ tools/           원본 데이터 → 위 데이터 파일 변환 스크립트 (
 - 3D 도시 모델: 国土交通省 Project PLATEAU — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - 지형: 国土地理院 基盤地図情報 数値標高モデル — [국토지리원 콘텐츠 이용규약](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html)에 따라 출처 표기
 
-- 지형 데이터(`dem.json`)는 위 원본을 격자 재샘플링·평활화하여 가공한 것이며, 국토지리원이 작성한 데이터가 아닙니다.
+- 지형(`dem.json`): 「基盤地図情報 数値標高モデル 5mメッシュ」（国土地理院）(https://service.gsi.go.jp/kiban/) をもとに作成. 원본을 격자 재샘플링·평활화하여 가공한 것이며, 국토지리원이 작성한 데이터가 아닙니다.
 
 ## 코드 라이선스
 
