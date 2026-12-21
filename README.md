@@ -3,6 +3,16 @@
 도쿄타워와 芝公園·増上寺·浜松町 일대 2 × 2 km를 브라우저에서 돌려 볼 수 있는 Three.js 디오라마입니다.
 지형은 국토지리원 DEM, 건물은 PLATEAU 실측 모델, 도로·녹지·수계는 OpenStreetMap을 바탕으로 만들었습니다.
 
+![도쿄타워와 芝公園 전경](docs/images/overview.jpg)
+
+| 해 질 녘 | 밤 |
+|---|---|
+| ![해 질 녘](docs/images/dusk.jpg) | ![밤](docs/images/night.jpg) |
+| **겨울** | **浜松町 거리** |
+| ![겨울](docs/images/winter.jpg) | ![건물](docs/images/buildings.jpg) |
+
+![걷기 모드](docs/images/street.jpg)
+
 ## 빠른 시작
 
 ```bash
@@ -48,7 +58,7 @@ tools/           원본 데이터 → 위 데이터 파일 변환 스크립트 (
 
 ## 데이터 출처 · 라이선스
 
-- © OpenStreetMap contributors — [ODbL 1.0](https://opendatacommons.org/licenses/odbl/). OSM에서 가공한 데이터(`osm.json`, `osm_data.json`)를 배포할 때는 같은 라이선스를 따릅니다.
+- © OpenStreetMap contributors — [ODbL 1.0](https://opendatacommons.org/licenses/odbl/). OSM에서 가공한 데이터(`osm.json`, `osm_data.json`, `pois.json`, `public.json`)를 배포할 때는 같은 라이선스를 따릅니다.
 - 3D 도시 모델: 国土交通省 Project PLATEAU — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - 지형: 国土地理院 基盤地図情報 数値標高モデル — [국토지리원 콘텐츠 이용규약](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html)에 따라 출처 표기
 
