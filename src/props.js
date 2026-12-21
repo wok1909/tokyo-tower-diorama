@@ -186,7 +186,7 @@ export function buildProps(data, skip, cuts, noShop = () => false) {
   };
   const std = (o) => new THREE.MeshStandardMaterial({ roughness: 0.6, ...o });
   const vT = vendTex();
-  const vendF = std({ map: vT, emissiveMap: vT, emissive: '#ffffff', emissiveIntensity: 0.25, roughness: 0.25 });
+  const vendF = std({ map: vT, emissiveMap: vT, emissive: '#ffffff', emissiveIntensity: 0.12, roughness: 0.25 });
   mk(new THREE.BoxGeometry(1.0, 1.83, 0.72), std({ color: '#ffffff', roughness: 0.4, metalness: 0.1 }), lists.vend, colors.vend);
   mk(new THREE.PlaneGeometry(0.86, 1.6).translate(0, 0.02, 0.362), vendF, lists.vendF, null, false);
   mk(new THREE.BoxGeometry(0.5, 0.8, 0.4), std({ color: '#3d6fb5' }), lists.bin);
@@ -203,7 +203,7 @@ export function buildProps(data, skip, cuts, noShop = () => false) {
   const aT = acTex();
   mk(new THREE.BoxGeometry(0.11, 1, 0.09).translate(0, 0.5, 0), std({ color: '#d9d8d2', roughness: 0.8 }), lists.duct);
   mk(new THREE.BoxGeometry(0.8, 0.62, 0.3), [std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ color: '#e6e6e1' }), std({ map: aT }), std({ color: '#e6e6e1' })], lists.ac);
-  night.push([vendF, 1.3, 0.25], [lanM, 1.6, 0.1]);
+  night.push([vendF, 0.55, 0.12], [lanM, 0.7, 0.06]);   // kept under the bloom threshold: machines and lanterns glow, street lamps stay the brightest
   grp.userData = { night, counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])) };
   return grp;
 }
